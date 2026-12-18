@@ -19,9 +19,9 @@
     "@axe-core/playwright": "^4.10.1",
     "@launchlens/recommendation-engine": "*",
     "@launchlens/shared": "*",
-    "cheerio": "^1.0.0",
     "chrome-launcher": "^1.1.2",
-    "lighthouse": "^12.4.0",
+    "lighthouse": "^13.9.0",
+    "parse5": "^8.1.1",
     "playwright": "^1.51.1"
   }
 }

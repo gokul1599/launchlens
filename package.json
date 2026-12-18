@@ -9,6 +9,11 @@
     "packages/*",
     "apps/*"
   ],
+  "overrides": {
+    "next": {
+      "postcss": "8.5.35"
+    }
+  },
   "scripts": {
     "dev": "npm run dev --workspace=@launchlens/web",
     "dev:worker": "npm run dev --workspace=@launchlens/worker",

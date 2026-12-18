@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { RawIssue } from "@launchlens/recommendation-engine";
 
 export interface SeoAuditResult {
@@ -8,12 +8,156 @@ export interface SeoAuditResult {
   allLinks: string[];
 }
 
+type ElementNode = DefaultTreeAdapterTypes.Element;
+type ParentNode = DefaultTreeAdapterTypes.ParentNode;
+type Node = DefaultTreeAdapterTypes.Node;
+
+function isTemplateNode(node: ElementNode): node is DefaultTreeAdapterTypes.Template {
+  return node.tagName === "template" && "content" in node && Boolean(node.content);
+}
+
+function traverseElements(root: ParentNode, visit: (el: ElementNode) => void): void {
+  const visited = new Set<Node>();
+  const stack: Node[] = [...root.childNodes].reverse();
+
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || visited.has(node)) continue;
+    visited.add(node);
+
+    if (defaultTreeAdapter.isElementNode(node)) {
+      visit(node);
+      if (isTemplateNode(node)) {
+        for (let i = node.content.childNodes.length - 1; i >= 0; i--) {
+          const child = node.content.childNodes[i];
+          if (child) stack.push(child);
+        }
+      }
+      for (let i = node.childNodes.length - 1; i >= 0; i--) {
+        const child = node.childNodes[i];
+        if (child) stack.push(child);
+      }
+    }
+  }
+}
+
+function getAttr(el: ElementNode, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  return el.attrs.find((a) => a.name.toLowerCase() === lower)?.value;
+}
+
+function getTextContent(root: ParentNode): string {
+  const chunks: string[] = [];
+  const stack: Node[] = [...root.childNodes].reverse();
+
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    if (defaultTreeAdapter.isTextNode(node)) {
+      chunks.push(node.value);
+    } else if (defaultTreeAdapter.isElementNode(node)) {
+      if (isTemplateNode(node)) {
+        for (let i = node.content.childNodes.length - 1; i >= 0; i--) {
+          const child = node.content.childNodes[i];
+          if (child) stack.push(child);
+        }
+      }
+      for (let i = node.childNodes.length - 1; i >= 0; i--) {
+        const child = node.childNodes[i];
+        if (child) stack.push(child);
+      }
+    }
+  }
+
+  return chunks.join("");
+}
+
 export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
-  const $ = cheerio.load(html);
+  const document = parse(html);
   const issues: RawIssue[] = [];
   const baseUrl = new URL(pageUrl);
 
-  const titleText = $("title").first().text().trim();
+  let firstTitleEl: ElementNode | undefined;
+  let firstMetaDescription: string | undefined;
+  let hasMetaDescription = false;
+  let firstCanonical: string | undefined;
+  let hasCanonical = false;
+  let firstRobots: string | undefined;
+  let hasRobots = false;
+  let ogTitle: string | undefined;
+  let hasOgTitle = false;
+  let ogDesc: string | undefined;
+  let hasOgDesc = false;
+  let ogImage: string | undefined;
+  let hasOgImage = false;
+  let firstHtmlEl: ElementNode | undefined;
+  const ldJsonScripts: ElementNode[] = [];
+  let missingAltImages = 0;
+  const headings: number[] = [];
+  const anchorHrefs: string[] = [];
+
+  traverseElements(document, (el) => {
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === "html" && !firstHtmlEl) {
+      firstHtmlEl = el;
+    } else if (tag === "title" && !firstTitleEl) {
+      firstTitleEl = el;
+    } else if (tag === "meta") {
+      const nameAttr = getAttr(el, "name");
+      const propAttr = getAttr(el, "property");
+      const content = getAttr(el, "content");
+
+      if (nameAttr === "description" && !hasMetaDescription) {
+        hasMetaDescription = true;
+        firstMetaDescription = content;
+      } else if (nameAttr === "robots" && !hasRobots) {
+        hasRobots = true;
+        firstRobots = content;
+      }
+
+      if (propAttr === "og:title" && !hasOgTitle) {
+        hasOgTitle = true;
+        ogTitle = content?.trim();
+      } else if (propAttr === "og:description" && !hasOgDesc) {
+        hasOgDesc = true;
+        ogDesc = content?.trim();
+      } else if (propAttr === "og:image" && !hasOgImage) {
+        hasOgImage = true;
+        ogImage = content?.trim();
+      }
+    } else if (tag === "link") {
+      if (getAttr(el, "rel") === "canonical" && !hasCanonical) {
+        hasCanonical = true;
+        firstCanonical = getAttr(el, "href");
+      }
+    } else if (tag === "script") {
+      if (getAttr(el, "type") === "application/ld+json") {
+        ldJsonScripts.push(el);
+      }
+    } else if (tag === "img") {
+      if (getAttr(el, "alt") === undefined) {
+        missingAltImages += 1;
+      }
+    } else if (
+      tag === "h1" ||
+      tag === "h2" ||
+      tag === "h3" ||
+      tag === "h4" ||
+      tag === "h5" ||
+      tag === "h6"
+    ) {
+      const level = Number.parseInt(tag.slice(1), 10);
+      if (!Number.isNaN(level)) headings.push(level);
+    } else if (tag === "a") {
+      const href = getAttr(el, "href");
+      if (href !== undefined) {
+        anchorHrefs.push(href);
+      }
+    }
+  });
+
+  const titleText = firstTitleEl ? getTextContent(firstTitleEl).trim() : "";
   if (!titleText) {
     issues.push({
       ruleId: "seo-missing-title",
@@ -25,7 +169,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     });
   }
 
-  const metaDescription = $('meta[name="description"]').attr("content")?.trim() ?? "";
+  const metaDescription = firstMetaDescription?.trim() ?? "";
   if (!metaDescription) {
     issues.push({
       ruleId: "seo-missing-meta-description",
@@ -37,7 +181,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     });
   }
 
-  const canonical = $('link[rel="canonical"]').attr("href")?.trim() ?? "";
+  const canonical = firstCanonical?.trim() ?? "";
   if (!canonical) {
     issues.push({
       ruleId: "seo-missing-canonical",
@@ -49,7 +193,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     });
   }
 
-  const robots = $('meta[name="robots"]').attr("content")?.toLowerCase() ?? "";
+  const robots = firstRobots?.toLowerCase() ?? "";
   if (robots.includes("noindex")) {
     issues.push({
       ruleId: "seo-robots-noindex",
@@ -64,9 +208,6 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     });
   }
 
-  const ogTitle = $('meta[property="og:title"]').attr("content")?.trim();
-  const ogDesc = $('meta[property="og:description"]').attr("content")?.trim();
-  const ogImage = $('meta[property="og:image"]').attr("content")?.trim();
   const missingOg = [
     !ogTitle ? "og:title" : null,
     !ogDesc ? "og:description" : null,
@@ -84,7 +225,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   }
 
   // Language attribute
-  const htmlLang = $("html").attr("lang")?.trim() ?? "";
+  const htmlLang = (firstHtmlEl ? getAttr(firstHtmlEl, "lang") : undefined)?.trim() ?? "";
   if (!htmlLang) {
     issues.push({
       ruleId: "a11y-html-lang",
@@ -97,7 +238,6 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   }
 
   // Structured data (JSON-LD)
-  const ldJsonScripts = $('script[type="application/ld+json"]');
   if (ldJsonScripts.length === 0) {
     issues.push({
       ruleId: "seo-missing-structured-data",
@@ -107,8 +247,8 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
       evidence: 'No <script type="application/ld+json"> structured data found.',
     });
   } else {
-    ldJsonScripts.each((idx, el) => {
-      const rawJson = $(el).text().trim();
+    ldJsonScripts.forEach((el, idx) => {
+      const rawJson = getTextContent(el).trim();
       if (!rawJson) return;
       try {
         JSON.parse(rawJson);
@@ -125,12 +265,6 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   }
 
   // Image alt attributes
-  let missingAltImages = 0;
-  $("img").each((_, el) => {
-    if ($(el).attr("alt") === undefined) {
-      missingAltImages += 1;
-    }
-  });
   if (missingAltImages > 0) {
     issues.push({
       ruleId: "seo-missing-image-alt",
@@ -142,13 +276,6 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   }
 
   // Heading hierarchy check
-  const headings: number[] = [];
-  $("h1, h2, h3, h4, h5, h6").each((_, el) => {
-    const tag = el.tagName.toLowerCase();
-    const level = Number.parseInt(tag.slice(1), 10);
-    if (!Number.isNaN(level)) headings.push(level);
-  });
-
   const h1Count = headings.filter((h) => h === 1).length;
   let skippedLevel = false;
   for (let i = 1; i < headings.length; i++) {
@@ -176,20 +303,20 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   const internalSet = new Set<string>();
   const allSet = new Set<string>();
 
-  $("a[href]").each((_, el) => {
-    const rawHref = $(el).attr("href")?.trim();
-    if (!rawHref) return;
+  for (const raw of anchorHrefs) {
+    const rawHref = raw.trim();
+    if (!rawHref) continue;
     if (
       rawHref.startsWith("#") ||
       rawHref.startsWith("mailto:") ||
       rawHref.startsWith("tel:") ||
       rawHref.startsWith("javascript:")
     ) {
-      return;
+      continue;
     }
     try {
       const resolved = new URL(rawHref, baseUrl);
-      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return;
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
       resolved.hash = "";
       const hrefStr = resolved.toString();
       allSet.add(hrefStr);
@@ -199,7 +326,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     } catch {
       // Ignore malformed hrefs
     }
-  });
+  }
 
   return {
     title: titleText || null,
