@@ -1,0 +1,71 @@
+name: "LaunchLens Website Quality Scan"
+description: "Scan a website for performance, accessibility, SEO, broken links, mobile responsiveness, and security headers."
+branding:
+  icon: "check-circle"
+  color: "teal"
+
+inputs:
+  url:
+    description: "Target website URL to scan"
+    required: true
+  max-pages:
+    description: "Maximum internal pages to scan"
+    required: false
+    default: "5"
+  timeout:
+    description: "Per-page navigation timeout in ms"
+    required: false
+    default: "30000"
+  fail-on:
+    description: "Severity threshold to fail CI (critical|high|medium|low)"
+    required: false
+    default: ""
+  format:
+    description: "Comma-separated report formats (json,html,pdf)"
+    required: false
+    default: "json,html"
+  output-dir:
+    description: "Directory for generated reports"
+    required: false
+    default: "./launchlens-reports"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: "22"
+
+    - name: Install LaunchLens dependencies and Chromium
+      shell: bash
+      run: |
+        npm ci
+        npm run build --workspace=@launchlens/shared
+        npm run build --workspace=@launchlens/recommendation-engine
+        npm run build --workspace=@launchlens/audit-engines
+        npm run build --workspace=@launchlens/report-generator
+        npm run build --workspace=@launchlens/scanner
+        npm run build --workspace=@launchlens/cli
+        npx playwright install chromium
+
+    - name: Run LaunchLens scan
+      id: scan
+      shell: bash
+      run: |
+        ARGS=(scan "${{ inputs.url }}" --format "${{ inputs.format }}" --output "${{ inputs.output-dir }}" --max-pages "${{ inputs.max-pages }}" --timeout "${{ inputs.timeout }}" --verbose)
+        if [ -n "${{ inputs.fail-on }}" ]; then
+          ARGS+=(--fail-on "${{ inputs.fail-on }}")
+        fi
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          ARGS+=(--summary "$GITHUB_STEP_SUMMARY")
+        fi
+        node packages/cli/dist/index.js "${ARGS[@]}"
+
+    - name: Upload LaunchLens reports
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b54f549e8df4c9732a87dae3a # v4
+      with:
+        name: launchlens-reports
+        path: ${{ inputs.output-dir }}
+        retention-days: 14
