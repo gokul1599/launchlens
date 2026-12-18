@@ -64,7 +64,7 @@ runs:
 
     - name: Upload LaunchLens reports
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b54f549e8df4c9732a87dae3a # v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: launchlens-reports
         path: ${{ inputs.output-dir }}
