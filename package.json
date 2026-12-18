@@ -12,11 +12,11 @@
   "scripts": {
     "dev": "npm run dev --workspace=@launchlens/web",
     "dev:worker": "npm run dev --workspace=@launchlens/worker",
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspace=@launchlens/shared && npm run build --workspace=@launchlens/recommendation-engine && npm run build --workspace=@launchlens/database && npm run build --workspace=@launchlens/audit-engines && npm run build --workspace=@launchlens/report-generator && npm run build --workspace=@launchlens/scanner && npm run build --workspace=@launchlens/cli && npm run build --workspace=@launchlens/worker && npm run build --workspace=@launchlens/web",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "node --test tests/unit/*.test.ts tests/integration/*.test.ts",
-    "test:watch": "vitest",
+    "test:watch": "node --test --watch tests/unit/*.test.ts tests/integration/*.test.ts",
     "test:e2e": "playwright test",
     "format": "prettier --write ."
   },
@@ -26,10 +26,8 @@
     "@types/node": "^22.13.10",
     "eslint": "^9.22.0",
     "prettier": "^3.5.3",
-    "tsup": "^8.4.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "typescript-eslint": "^8.26.1",
-    "vitest": "^3.0.8"
+    "typescript-eslint": "^8.26.1"
   }
 }
