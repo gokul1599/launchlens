@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@launchlens/shared": "*",
-    "drizzle-orm": "^0.41.0",
+    "drizzle-orm": "^0.45.4",
     "pg": "^8.14.1"
   },
   "devDependencies": {
