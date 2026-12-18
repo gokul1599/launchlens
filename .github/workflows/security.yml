@@ -22,5 +22,11 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Dependency audit (production dependencies)
+      - name: Blocking audit (critical production dependencies)
         run: npm audit --omit=dev --audit-level=critical
+
+      - name: Visibility report (high production advisories)
+        run: npm audit --omit=dev --audit-level=high || echo "::warning::High-severity transitive production advisories detected; see docs/PHASE_7_DEPENDENCY_SECURITY_REPORT.md"
+
+      - name: Visibility report (all dependencies including dev)
+        run: npm audit --audit-level=high || echo "::warning::High-severity advisories detected in full dependency tree"

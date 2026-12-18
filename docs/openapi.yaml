@@ -1,0 +1,123 @@
+openapi: 3.1.0
+info:
+  title: LaunchLens API
+  version: 0.1.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  description: >
+    REST API for submitting website quality scans, polling real worker progress,
+    retrieving findings, exporting JSON/HTML/PDF reports, and deleting reports.
+servers:
+  - url: http://localhost:3000
+paths:
+  /api/health:
+    get:
+      summary: Service and database health check
+      responses:
+        "200":
+          description: Application and database are reachable
+        "503":
+          description: Database is unreachable
+  /api/scans:
+    post:
+      summary: Submit a website URL for scanning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                  example: https://example.com
+                maxPages:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+                  default: 5
+      responses:
+        "201":
+          description: Scan job created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobId: { type: string, format: uuid }
+                  accessToken: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  reportUrl: { type: string }
+        "400":
+          description: Invalid URL or SSRF validation failure
+        "429":
+          description: Hourly rate limit exceeded
+  /api/scans/{jobId}:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: token
+        in: query
+        required: false
+        schema: { type: string }
+        description: Access token (or pass Authorization Bearer header)
+    get:
+      summary: Get scan job status and completed report
+      responses:
+        "200": { description: Job status and optional report }
+        "400": { description: Invalid UUID }
+        "403": { description: Invalid or missing access token }
+        "404": { description: Scan job not found }
+    delete:
+      summary: Permanently delete scan job and report
+      responses:
+        "200": { description: Report deleted }
+        "400": { description: Invalid UUID }
+        "403": { description: Invalid or missing access token }
+        "404": { description: Scan job not found }
+  /api/scans/{jobId}/cancel:
+    post:
+      summary: Cancel a queued or running scan job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: token
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200": { description: Cancellation state returned }
+        "400": { description: Invalid UUID }
+        "403": { description: Invalid or missing access token }
+  /api/scans/{jobId}/export:
+    get:
+      summary: Export completed scan report as JSON, HTML, or PDF
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: token
+          in: query
+          required: false
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [json, html, pdf]
+            default: json
+      responses:
+        "200": { description: Exported report file }
+        "400": { description: Invalid UUID }
+        "403": { description: Invalid or missing access token }
+        "404": { description: Report not ready or not found }

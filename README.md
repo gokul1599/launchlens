@@ -36,22 +36,30 @@ Every finding explains:
 - `packages/shared` — Zod schemas, SSRF/DNS validation, and deterministic scoring
 - `packages/cli` — Standalone `launchlens` CLI
 
-## Quick Start (Windows PowerShell)
+## Self-Hosting Modes
+
+### Mode A: Standalone CLI (Zero Database / Zero Cloud Accounts)
+```powershell
+npx launchlens scan https://example.com --format json,html,pdf --output ./reports --max-pages 5 --fail-on high
+```
+
+### Mode B: Full Local Web App & Worker (Windows PowerShell)
+Requires Node.js 22/24, npm, Chromium (`npx playwright install chromium` or system Chrome/Edge on Windows), and any PostgreSQL 15+ database (Neon `launchlens-dev` or local PostgreSQL).
 
 ```powershell
 npm install
 npx playwright install chromium
 Copy-Item .env.example .env.local
-# Set DATABASE_URL in .env.local to your Neon PostgreSQL connection string
+# Set DATABASE_URL in .env.local
 npm run build
 .\scripts\dev.ps1
 ```
 
-## CLI Usage (No Cloud Account Required)
-
-```powershell
-npx launchlens scan https://example.com --format json,html,pdf --output ./reports --max-pages 5 --fail-on high
-```
+### Mode C: Future Hosted Production Topology
+- Web app (`apps/web`): Any Next.js-compatible host (Vercel is optional; Node.js container/VM works equally well).
+- Database: Managed PostgreSQL (Neon or any standard PostgreSQL provider).
+- Worker (`apps/worker`): Separate container/VM with **network-level egress firewalling** blocking RFC1918, loopback, link-local, and cloud metadata IPs.
+- API specification: [docs/openapi.yaml](docs/openapi.yaml) (includes `/api/health`).
 
 ## GitHub Action
 
