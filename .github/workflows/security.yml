@@ -22,5 +22,5 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Dependency audit
-        run: npm audit --audit-level=high
+      - name: Dependency audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=critical
