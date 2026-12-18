@@ -59,6 +59,7 @@ before(async () => {
   <a href="/does-not-exist">Broken Link</a>
   <a href="/loop-a">Loop Link</a>
   <a href="/rate-limited">Rate Limited Link</a>
+  <a href="/redir-1">Redirect Chain Link</a>
 </body>
 </html>`);
       return;
@@ -79,6 +80,34 @@ before(async () => {
     if (url === "/rate-limited") {
       res.writeHead(429, { "Content-Type": "text/plain" });
       res.end("Too Many Requests");
+      return;
+    }
+
+    if (url === "/redir-1") {
+      res.writeHead(302, { Location: "/redir-2" });
+      res.end();
+      return;
+    }
+    if (url === "/redir-2") {
+      res.writeHead(302, { Location: "/redir-3" });
+      res.end();
+      return;
+    }
+    if (url === "/redir-3") {
+      res.writeHead(302, { Location: "/healthy" });
+      res.end();
+      return;
+    }
+
+    if (url === "/malformed") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><body><h1>Unclosed tag<div><p>Malformed markup");
+      return;
+    }
+
+    if (url === "/server-error") {
+      res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><head><title>Error</title></head><body><h1>500 Internal Server Error</h1></body></html>");
       return;
     }
 
@@ -153,5 +182,19 @@ describe("Scanner Integration (Fixture Sites)", () => {
     assert.equal(ruleIds.has("sec-no-https"), true);
     assert.equal(ruleIds.has("sec-missing-csp"), true);
     assert.equal(ruleIds.has("sec-weak-cookie-attributes"), true);
+  });
+
+  it("handles malformed HTML and HTTP 500 error pages without crashing", async () => {
+    const malformedReport = await runWebsiteScan({
+      url: `${baseUrl}/malformed`,
+      config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
+    });
+    assert.equal(malformedReport.summary.pagesScanned, 1);
+
+    const errorReport = await runWebsiteScan({
+      url: `${baseUrl}/server-error`,
+      config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
+    });
+    assert.equal(errorReport.pages[0]?.statusCode, 500);
   });
 });
