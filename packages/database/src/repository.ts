@@ -1,0 +1,464 @@
+import { createHash, randomBytes } from "node:crypto";
+import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
+import type { ScanConfig, ScanJobStatus, ScanReport } from "@launchlens/shared";
+import { getDb } from "./client.js";
+import {
+  mapDbToFinding,
+  scanAccess,
+  scanFindings,
+  scanJobs,
+  scanPages,
+  scanRateLimits,
+  scanReports,
+  type DbJobRow,
+} from "./schema.js";
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function generateAccessToken(): { token: string; tokenHash: string } {
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = hashToken(token);
+  return { token, tokenHash };
+}
+
+export function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export function hashRateLimitIdentifier(identifier: string): string {
+  return createHash("sha256").update(identifier).digest("hex");
+}
+
+export async function createScanJob(params: {
+  targetUrl: string;
+  normalizedUrl: string;
+  configuration: ScanConfig;
+  retentionMs?: number;
+}): Promise<{ jobId: string; accessToken: string; expiresAt: Date }> {
+  const db = getDb();
+  const expiresAt = new Date(Date.now() + (params.retentionMs ?? SEVEN_DAYS_MS));
+  const { token, tokenHash } = generateAccessToken();
+
+  const jobId = await db.transaction(async (tx) => {
+    const [job] = await tx
+      .insert(scanJobs)
+      .values({
+        targetUrl: params.targetUrl,
+        normalizedUrl: params.normalizedUrl,
+        status: "queued",
+        configuration: params.configuration,
+        expiresAt,
+      })
+      .returning({ id: scanJobs.id });
+
+    if (!job) {
+      throw new Error("Failed to insert scan job.");
+    }
+
+    await tx.insert(scanAccess).values({
+      scanJobId: job.id,
+      accessTokenHash: tokenHash,
+      expiresAt,
+    });
+
+    return job.id;
+  });
+
+  return { jobId, accessToken: token, expiresAt };
+}
+
+export async function verifyScanAccess(
+  jobId: string,
+  accessToken: string,
+): Promise<boolean> {
+  if (!accessToken) return false;
+  const db = getDb();
+  const tokenHash = hashToken(accessToken);
+  const now = new Date();
+
+  const rows = await db
+    .select({ id: scanAccess.id })
+    .from(scanAccess)
+    .where(
+      and(
+        eq(scanAccess.scanJobId, jobId),
+        eq(scanAccess.accessTokenHash, tokenHash),
+        isNull(scanAccess.revokedAt),
+        gt(scanAccess.expiresAt, now),
+      ),
+    )
+    .limit(1);
+
+  return rows.length > 0;
+}
+
+export async function claimNextScanJob(leaseMs = 120000): Promise<DbJobRow | null> {
+  const db = getDb();
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + leaseMs);
+
+  return db.transaction(async (tx) => {
+    const candidates = await tx
+      .select()
+      .from(scanJobs)
+      .where(
+        and(
+          gt(scanJobs.expiresAt, now),
+          or(
+            eq(scanJobs.status, "queued"),
+            and(eq(scanJobs.status, "running"), lt(scanJobs.workerLeaseUntil, now)),
+          ),
+        ),
+      )
+      .orderBy(scanJobs.createdAt)
+      .limit(1)
+      .for("update", { skipLocked: true });
+
+    const candidate = candidates[0];
+    if (!candidate) return null;
+
+    const [updated] = await tx
+      .update(scanJobs)
+      .set({
+        status: "running",
+        startedAt: candidate.startedAt ?? now,
+        workerLeaseUntil: leaseUntil,
+        progressStage: "starting",
+        progressMessage: "Worker claimed job and launched browser...",
+      })
+      .where(eq(scanJobs.id, candidate.id))
+      .returning();
+
+    return updated ?? null;
+  });
+}
+
+export async function updateJobProgress(
+  jobId: string,
+  stage: string,
+  message: string,
+  leaseMs = 120000,
+): Promise<void> {
+  const db = getDb();
+  await db
+    .update(scanJobs)
+    .set({
+      progressStage: stage,
+      progressMessage: message,
+      workerLeaseUntil: new Date(Date.now() + leaseMs),
+    })
+    .where(and(eq(scanJobs.id, jobId), eq(scanJobs.status, "running")));
+}
+
+export async function heartbeatScanJob(
+  jobId: string,
+  leaseMs = 120000,
+): Promise<"ok" | "cancelled"> {
+  const db = getDb();
+  const [updated] = await db
+    .update(scanJobs)
+    .set({ workerLeaseUntil: new Date(Date.now() + leaseMs) })
+    .where(and(eq(scanJobs.id, jobId), eq(scanJobs.status, "running")))
+    .returning({ id: scanJobs.id });
+  return updated ? "ok" : "cancelled";
+}
+
+export async function saveCompletedScanReport(
+  jobId: string,
+  report: ScanReport,
+): Promise<string | null> {
+  const db = getDb();
+
+  return db.transaction(async (tx) => {
+    const [jobRow] = await tx
+      .select({ status: scanJobs.status })
+      .from(scanJobs)
+      .where(eq(scanJobs.id, jobId))
+      .limit(1);
+
+    if (!jobRow || jobRow.status === "cancelled") {
+      return null;
+    }
+
+    const [existingReport] = await tx
+      .select({ id: scanReports.id })
+      .from(scanReports)
+      .where(eq(scanReports.scanJobId, jobId))
+      .limit(1);
+
+    if (existingReport) {
+      await tx
+        .update(scanJobs)
+        .set({
+          status: "completed",
+          completedAt: new Date(),
+          progressStage: "completed",
+          progressMessage: "Scan completed.",
+          workerLeaseUntil: null,
+        })
+        .where(eq(scanJobs.id, jobId));
+      return existingReport.id;
+    }
+
+    const [insertedReport] = await tx
+      .insert(scanReports)
+      .values({
+        scanJobId: jobId,
+        overallScore: report.overallScore,
+        summary: report.summary,
+        categoryScores: report.categoryScores,
+        unassessedChecks: report.unassessedChecks,
+        scanMetadata: report.metadata,
+        scannerVersion: report.scannerVersion,
+      })
+      .returning({ id: scanReports.id });
+
+    if (!insertedReport) {
+      throw new Error("Failed to persist scan report.");
+    }
+
+    const pageIdByUrl = new Map<string, string>();
+    for (const p of report.pages) {
+      const [insertedPage] = await tx
+        .insert(scanPages)
+        .values({
+          reportId: insertedReport.id,
+          pageUrl: p.url,
+          pageTitle: p.title,
+          statusCode: p.statusCode,
+          loadTimeMs: p.loadTimeMs,
+          performanceMetrics: p.performanceMetrics,
+        })
+        .returning({ id: scanPages.id });
+      if (insertedPage) {
+        pageIdByUrl.set(p.url, insertedPage.id);
+      }
+    }
+
+    if (report.findings.length > 0) {
+      await tx.insert(scanFindings).values(
+        report.findings.map((f) => ({
+          reportId: insertedReport.id,
+          pageId: pageIdByUrl.get(f.affectedUrl) ?? null,
+          ruleId: f.ruleId,
+          category: f.category,
+          severity: f.severity,
+          title: f.title,
+          description: f.explanation,
+          affectedUrl: f.affectedUrl,
+          evidence: f.evidence,
+          recommendation: {
+            visitorImpact: f.visitorImpact,
+            technicalImpact: f.technicalImpact,
+            fixInstructions: f.fixInstructions,
+            codeExample: f.codeExample,
+            verificationSteps: f.verificationSteps,
+            manualReviewRequired: f.manualReviewRequired,
+            selector: f.selector,
+          },
+          confidence: f.confidence,
+          manualReviewRequired: f.manualReviewRequired,
+        })),
+      );
+    }
+
+    await tx
+      .update(scanJobs)
+      .set({
+        status: "completed",
+        completedAt: new Date(),
+        progressStage: "completed",
+        progressMessage: "Scan completed.",
+        workerLeaseUntil: null,
+      })
+      .where(eq(scanJobs.id, jobId));
+
+    return insertedReport.id;
+  });
+}
+
+export async function failScanJob(
+  jobId: string,
+  errorCode: string,
+  errorMessage: string,
+): Promise<void> {
+  const db = getDb();
+  await db
+    .update(scanJobs)
+    .set({
+      status: "failed",
+      completedAt: new Date(),
+      errorCode,
+      errorMessage,
+      progressStage: "failed",
+      progressMessage: errorMessage,
+      workerLeaseUntil: null,
+    })
+    .where(eq(scanJobs.id, jobId));
+}
+
+export async function cancelScanJob(jobId: string): Promise<boolean> {
+  const db = getDb();
+  const [updated] = await db
+    .update(scanJobs)
+    .set({
+      status: "cancelled",
+      completedAt: new Date(),
+      progressStage: "cancelled",
+      progressMessage: "Scan cancelled by user.",
+      workerLeaseUntil: null,
+    })
+    .where(
+      and(
+        eq(scanJobs.id, jobId),
+        or(eq(scanJobs.status, "queued"), eq(scanJobs.status, "running")),
+      ),
+    )
+    .returning({ id: scanJobs.id });
+  return Boolean(updated);
+}
+
+export async function getScanJobStatus(jobId: string): Promise<{
+  id: string;
+  targetUrl: string;
+  normalizedUrl: string;
+  status: ScanJobStatus;
+  progressStage: string;
+  progressMessage: string;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  expiresAt: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+} | null> {
+  const db = getDb();
+  const [job] = await db.select().from(scanJobs).where(eq(scanJobs.id, jobId)).limit(1);
+  if (!job) return null;
+  return {
+    id: job.id,
+    targetUrl: job.targetUrl,
+    normalizedUrl: job.normalizedUrl,
+    status: job.status,
+    progressStage: job.progressStage,
+    progressMessage: job.progressMessage,
+    createdAt: job.createdAt.toISOString(),
+    startedAt: job.startedAt?.toISOString() ?? null,
+    completedAt: job.completedAt?.toISOString() ?? null,
+    expiresAt: job.expiresAt.toISOString(),
+    errorCode: job.errorCode,
+    errorMessage: job.errorMessage,
+  };
+}
+
+export async function getFullScanReportByJobId(jobId: string): Promise<ScanReport | null> {
+  const db = getDb();
+  const [job] = await db.select().from(scanJobs).where(eq(scanJobs.id, jobId)).limit(1);
+  if (!job) return null;
+
+  const [reportRow] = await db
+    .select()
+    .from(scanReports)
+    .where(eq(scanReports.scanJobId, jobId))
+    .limit(1);
+  if (!reportRow) return null;
+
+  const pagesRows = await db
+    .select()
+    .from(scanPages)
+    .where(eq(scanPages.reportId, reportRow.id));
+  const findingsRows = await db
+    .select()
+    .from(scanFindings)
+    .where(eq(scanFindings.reportId, reportRow.id));
+
+  return {
+    id: reportRow.id,
+    targetUrl: job.targetUrl,
+    normalizedUrl: job.normalizedUrl,
+    createdAt: reportRow.createdAt.toISOString(),
+    scannerVersion: reportRow.scannerVersion,
+    overallScore: reportRow.overallScore,
+    summary: reportRow.summary,
+    categoryScores: reportRow.categoryScores,
+    pages: pagesRows.map((p) => ({
+      url: p.pageUrl,
+      title: p.pageTitle,
+      statusCode: p.statusCode,
+      loadTimeMs: p.loadTimeMs,
+      performanceMetrics: p.performanceMetrics,
+    })),
+    findings: findingsRows.map(mapDbToFinding),
+    unassessedChecks: reportRow.unassessedChecks,
+    metadata: reportRow.scanMetadata,
+  };
+}
+
+export async function deleteScanById(jobId: string): Promise<boolean> {
+  const db = getDb();
+  const deleted = await db
+    .delete(scanJobs)
+    .where(eq(scanJobs.id, jobId))
+    .returning({ id: scanJobs.id });
+  return deleted.length > 0;
+}
+
+export async function deleteExpiredScans(): Promise<number> {
+  const db = getDb();
+  const deleted = await db
+    .delete(scanJobs)
+    .where(lt(scanJobs.expiresAt, new Date()))
+    .returning({ id: scanJobs.id });
+  return deleted.length;
+}
+
+export async function checkAndIncrementRateLimit(
+  identifier: string,
+  limitPerHour = 20,
+): Promise<{ allowed: boolean; remaining: number }> {
+  const db = getDb();
+  const identifierHash = hashRateLimitIdentifier(identifier);
+  const now = new Date();
+  const windowStart = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      now.getUTCHours(),
+      0,
+      0,
+      0,
+    ),
+  );
+
+  const [row] = await db
+    .insert(scanRateLimits)
+    .values({
+      identifierHash,
+      windowStart,
+      requestCount: 1,
+    })
+    .onConflictDoUpdate({
+      target: [scanRateLimits.identifierHash, scanRateLimits.windowStart],
+      set: {
+        requestCount: sql`${scanRateLimits.requestCount} + 1`,
+      },
+    })
+    .returning({ requestCount: scanRateLimits.requestCount });
+
+  const count = row?.requestCount ?? 1;
+  return {
+    allowed: count <= limitPerHour,
+    remaining: Math.max(0, limitPerHour - count),
+  };
+}
+
+export async function listRecentJobsForCleanup(limit = 50): Promise<string[]> {
+  const db = getDb();
+  const rows = await db
+    .select({ id: scanJobs.id })
+    .from(scanJobs)
+    .orderBy(desc(scanJobs.createdAt))
+    .limit(limit);
+  return rows.map((r) => r.id);
+}

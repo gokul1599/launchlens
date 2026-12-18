@@ -1,0 +1,22 @@
+{
+  "name": "@launchlens/cli",
+  "version": "0.1.0",
+  "private": false,
+  "description": "LaunchLens CLI — Scan websites for performance, accessibility, SEO, broken links, mobile, and security.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "launchlens": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@launchlens/report-generator": "*",
+    "@launchlens/scanner": "*",
+    "@launchlens/shared": "*",
+    "commander": "^13.1.0"
+  }
+}

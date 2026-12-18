@@ -1,0 +1,72 @@
+# LaunchLens
+
+**Don't just launch your website. Know it's ready.**
+
+LaunchLens is an open-source website quality intelligence platform that scans websites for **Performance**, **Accessibility**, **SEO**, **Broken Links**, **Mobile Responsiveness**, and **Security Configuration**, turning raw signals into clear, actionable recommendations.
+
+## Core Workflow
+
+**Detect → Explain → Prioritize → Fix → Verify**
+
+Every finding explains:
+1. What is wrong & where it is (URL & selector)
+2. Observed evidence
+3. Who is affected (visitor impact) & why it matters (technical impact)
+4. How to fix it (step-by-step + code example)
+5. How to verify the fix
+
+## Audit Categories
+
+- **Performance (Lighthouse):** Laboratory measurements for LCP, CLS, TBT, FCP, Speed Index, and Performance score (explicitly distinguished from real-user CrUX field data).
+- **Accessibility (`@axe-core/playwright`):** Automated WCAG 2.1/2.2 AA checks (with explicit notice that automated checks do not certify full WCAG compliance).
+- **SEO (Cheerio):** Title, meta description, canonical URL, `robots` directives, heading hierarchy, `<html lang>`, Open Graph tags, JSON-LD structured data, image `alt` coverage, and internal links.
+- **Broken Links:** Internal/external HTTP status, redirect chains, and redirect loops with SSRF re-validation on every hop.
+- **Mobile Responsiveness:** Multi-viewport Playwright heuristics (`320x640`, `375x812`, `390x844`, `768x1024`, `1440x900`) for viewport meta, horizontal overflow, clipped containers, and small text.
+- **Security Configuration:** Observable HTTPS, HSTS, CSP, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Set-Cookie` attributes.
+
+## Architecture
+
+- `apps/web` — Next.js App Router web application & API routes
+- `apps/worker` — Isolated Node.js scanning worker (`FOR UPDATE SKIP LOCKED`, 15s heartbeat, cancellation)
+- `packages/scanner` — Reusable Playwright + Lighthouse + axe-core orchestrator with SSRF guardrails
+- `packages/audit-engines` — Performance, accessibility, SEO, broken links, mobile, and security header checks
+- `packages/recommendation-engine` — Deterministic rule templates + optional AI adapter (disabled by default)
+- `packages/report-generator` — JSON, HTML (XSS-escaped), and PDF (`pdfkit`) report exporters
+- `packages/database` — Drizzle ORM + Neon PostgreSQL schema, token-hashed access control, and 7-day retention
+- `packages/shared` — Zod schemas, SSRF/DNS validation, and deterministic scoring
+- `packages/cli` — Standalone `launchlens` CLI
+
+## Quick Start (Windows PowerShell)
+
+```powershell
+npm install
+npx playwright install chromium
+Copy-Item .env.example .env.local
+# Set DATABASE_URL in .env.local to your Neon PostgreSQL connection string
+npm run build
+.\scripts\dev.ps1
+```
+
+## CLI Usage (No Cloud Account Required)
+
+```powershell
+npx launchlens scan https://example.com --format json,html,pdf --output ./reports --max-pages 5 --fail-on high
+```
+
+## GitHub Action
+
+Use `.github/actions/launchlens/action.yml` in any workflow to run the scanner locally on the runner, fail on a severity threshold, and upload JSON/HTML/PDF artifacts.
+
+## Optional AI
+
+AI explanations are **disabled by default** (`AI_ENABLED="false"`). The entire platform works without an AI API key.
+
+## Security, Privacy & Known Limitations
+
+- **SSRF Protection:** Blocks `localhost`, private IPv4/IPv6, IPv6 transition ranges, cloud metadata endpoints, non-web ports, embedded credentials, and redirects into blocked destinations. Production deployments must additionally isolate `apps/worker` with network-level egress firewalling to eliminate OS DNS-rebinding TOCTOU windows.
+- **Privacy:** Anonymous reports require a random access token (SHA-256 hashed in `scan_access`), expire after 7 days by default, and can be permanently deleted from the UI or API.
+- **Limitations:** Automated accessibility and mobile checks are heuristics and complement—rather than replace—manual assistive-technology and responsive design testing.
+
+## Contributing & License
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICENSE) (Apache-2.0).

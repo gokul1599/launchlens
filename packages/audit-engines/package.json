@@ -1,0 +1,27 @@
+{
+  "name": "@launchlens/audit-engines",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.10.1",
+    "@launchlens/recommendation-engine": "*",
+    "@launchlens/shared": "*",
+    "cheerio": "^1.0.0",
+    "chrome-launcher": "^1.1.2",
+    "lighthouse": "^12.4.0",
+    "playwright": "^1.51.1"
+  }
+}
