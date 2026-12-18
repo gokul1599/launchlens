@@ -159,3 +159,5 @@ vite.config.ts.timestamp-*
 # Playwright generated artifacts
 test-results/
 playwright-report/
+.vercel
+.env*
