@@ -140,8 +140,8 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
       });
     }
   } finally {
-    if (originalViewport) {
-      await page.setViewportSize(originalViewport);
+    if (originalViewport && !page.isClosed()) {
+      await page.setViewportSize(originalViewport).catch(() => undefined);
     }
   }
 

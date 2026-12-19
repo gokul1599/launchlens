@@ -164,3 +164,7 @@ playwright-report/
 
 # Vercel local configuration
 .vercel/
+
+# Sandbox worker build staging
+.sandbox-build/
+.env*

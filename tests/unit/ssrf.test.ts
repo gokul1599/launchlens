@@ -1,10 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { parseNetworkPolicy } from "@vercel/sandbox";
 import {
+  ALL_BLOCKED_CIDRS,
   SsrfValidationError,
   isBlockedIp,
+  resolveAndValidateHost,
   validateUrlSyntax,
 } from "@launchlens/shared";
+import { SANDBOX_NETWORK_POLICY } from "../../apps/web/src/lib/sandbox-runner.ts";
 
 describe("SSRF & URL Security Validation", () => {
   it("blocks localhost and internal suffixes", () => {
@@ -68,5 +72,94 @@ describe("SSRF & URL Security Validation", () => {
 
     const idn = validateUrlSyntax("https://münchen.example/path");
     assert.equal(idn.hostname.startsWith("xn--"), true);
+  });
+
+  it("handles canonical and expanded IPv6 representations, IPv4-compatible/mapped private+public, and non-blocked fc0::1", () => {
+    // Unspecified & loopback (canonical + expanded)
+    assert.equal(isBlockedIp("::"), true);
+    assert.equal(isBlockedIp("0000:0000:0000:0000:0000:0000:0000:0000"), true);
+    assert.equal(isBlockedIp("::1"), true);
+    assert.equal(isBlockedIp("0000:0000:0000:0000:0000:0000:0000:0001"), true);
+
+    // IPv4-compatible (::/96): conservative policy blocks both private and public embedded IPv4
+    assert.equal(isBlockedIp("::127.0.0.1"), true);
+    assert.equal(isBlockedIp("::8.8.8.8"), true);
+    assert.equal(isBlockedIp("0000:0000:0000:0000:0000:0000:0808:0808"), true);
+
+    // IPv4-mapped (::ffff:0:0/96): conservative policy blocks both private and public embedded IPv4
+    assert.equal(isBlockedIp("::ffff:127.0.0.1"), true);
+    assert.equal(isBlockedIp("::ffff:8.8.8.8"), true);
+    assert.equal(isBlockedIp("0000:0000:0000:0000:0000:ffff:0808:0808"), true);
+    assert.equal(isBlockedIp("0:0:0:0:0:ffff:7f00:1"), true);
+    assert.equal(isBlockedIp("0:0:0:0:0:ffff:a9fe:a9fe"), true);
+
+    // Other special-purpose IPv6 ranges (canonical + leading zeros + zone IDs)
+    assert.equal(isBlockedIp("2001:0db8::1"), true);
+    assert.equal(isBlockedIp("0064:ff9b::1"), true);
+    assert.equal(isBlockedIp("2001:0002::1"), true);
+    assert.equal(isBlockedIp("2002:7f00:0001::"), true);
+    assert.equal(isBlockedIp("fe80::1%eth0"), true);
+
+    // Legitimate public IPv6 allowed; 0fc0::1 is NOT in fc00::/7
+    assert.equal(isBlockedIp("2001:4860:4860::8888"), false);
+    assert.equal(isBlockedIp("0fc0::1"), false);
+    assert.equal(isBlockedIp("fc0::1"), false);
+  });
+
+  it("blocks cloud metadata hosts, trailing-dot localhost, and octal IPv4", () => {
+    assert.throws(() => validateUrlSyntax("http://169.254.169.254/latest/meta-data/"), SsrfValidationError);
+    assert.throws(() => validateUrlSyntax("http://metadata.google.internal/computeMetadata/v1/"), SsrfValidationError);
+    assert.throws(() => validateUrlSyntax("http://100.100.100.200/latest/meta-data/"), SsrfValidationError);
+    assert.throws(() => validateUrlSyntax("http://localhost./admin"), SsrfValidationError);
+    assert.throws(() => validateUrlSyntax("http://0177.0.0.1/"), SsrfValidationError);
+  });
+
+  it("rejects mixed public/private DNS responses without leaking internal IP and rejects DNS failures", async () => {
+    await assert.rejects(
+      () =>
+        resolveAndValidateHost("dual.example.com", {
+          allowPrivateNetwork: false,
+          lookupFn: async () => [
+            { address: "93.184.216.34", family: 4 },
+            { address: "10.0.0.42", family: 4 },
+          ],
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof SsrfValidationError);
+        assert.equal(err.code, "BLOCKED_RESOLVED_IP");
+        assert.equal(err.message.includes("10.0.0.42"), false);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        resolveAndValidateHost("empty.example.com", {
+          allowPrivateNetwork: false,
+          lookupFn: async () => [],
+        }),
+      (err: unknown) =>
+        err instanceof SsrfValidationError && err.code === "DNS_RESOLUTION_FAILED",
+    );
+
+    await assert.rejects(
+      () =>
+        resolveAndValidateHost("nxdomain.example.com", {
+          allowPrivateNetwork: false,
+          lookupFn: async () => {
+            throw new Error("ENOTFOUND");
+          },
+        }),
+      (err: unknown) =>
+        err instanceof SsrfValidationError && err.code === "DNS_RESOLUTION_FAILED",
+    );
+  });
+
+  it("validates SANDBOX_NETWORK_POLICY consistency with ssrf.ts and @vercel/sandbox parseNetworkPolicy", () => {
+    const parsed = parseNetworkPolicy(SANDBOX_NETWORK_POLICY);
+    assert.ok(parsed && typeof parsed === "object" && "subnets" in parsed);
+    assert.deepEqual(parsed.subnets?.deny, [...ALL_BLOCKED_CIDRS]);
+    assert.ok(parsed.subnets?.deny?.includes("::/96"));
+    assert.ok(parsed.subnets?.deny?.includes("::ffff:0:0/96"));
   });
 });

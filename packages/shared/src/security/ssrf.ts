@@ -39,92 +39,105 @@ function inCidr4(ipInt: number, base: string, prefix: number): boolean {
   return (ipInt & mask) === (baseInt & mask);
 }
 
+export const BLOCKED_IPV4_CIDRS: ReadonlyArray<readonly [string, number]> = [
+  ["0.0.0.0", 8], // "This" network
+  ["10.0.0.0", 8], // RFC1918 private
+  ["100.64.0.0", 10], // CGNAT / shared address space
+  ["127.0.0.0", 8], // Loopback
+  ["169.254.0.0", 16], // Link-local & cloud metadata
+  ["172.16.0.0", 12], // RFC1918 private
+  ["192.0.0.0", 24], // IETF protocol assignments
+  ["192.0.2.0", 24], // TEST-NET-1
+  ["192.88.99.0", 24], // 6to4 relay anycast
+  ["192.168.0.0", 16], // RFC1918 private
+  ["198.18.0.0", 15], // Benchmarking
+  ["198.51.100.0", 24], // TEST-NET-2
+  ["203.0.113.0", 24], // TEST-NET-3
+  ["224.0.0.0", 4], // Multicast
+  ["240.0.0.0", 4], // Reserved / broadcast
+];
+
+export const BLOCKED_IPV6_CIDRS: ReadonlyArray<readonly [string, number]> = [
+  ["::", 96], // Unspecified (::/128), loopback (::1/128), and deprecated IPv4-compatible IPv6 (::/96)
+  ["::ffff:0:0", 96], // IPv4-mapped IPv6 (conservative: disallow all IPv4-mapped targets)
+  ["64:ff9b::", 96], // NAT64 well-known
+  ["64:ff9b:1::", 48], // NAT64 local-use
+  ["100::", 64], // Discard-Only
+  ["2001::", 32], // Teredo
+  ["2001:2::", 48], // Benchmarking
+  ["2001:db8::", 32], // Documentation
+  ["2002::", 16], // 6to4
+  ["fc00::", 7], // Unique-local
+  ["fe80::", 10], // Link-local
+  ["fec0::", 10], // Deprecated site-local
+  ["ff00::", 8], // Multicast
+];
+
+export const ALL_BLOCKED_CIDRS: readonly string[] = [
+  ...BLOCKED_IPV4_CIDRS.map(([base, prefix]) => `${base}/${prefix}`),
+  ...BLOCKED_IPV6_CIDRS.map(([base, prefix]) => `${base}/${prefix}`),
+];
+
 export function isBlockedIpv4(ip: string): boolean {
   const ipInt = ipv4ToInt(ip);
-  const blockedRanges: ReadonlyArray<readonly [string, number]> = [
-    ["0.0.0.0", 8], // "This" network
-    ["10.0.0.0", 8], // RFC1918 private
-    ["100.64.0.0", 10], // CGNAT / shared address space
-    ["127.0.0.0", 8], // Loopback
-    ["169.254.0.0", 16], // Link-local & cloud metadata
-    ["172.16.0.0", 12], // RFC1918 private
-    ["192.0.0.0", 24], // IETF protocol assignments
-    ["192.0.2.0", 24], // TEST-NET-1
-    ["192.88.99.0", 24], // 6to4 relay anycast
-    ["192.168.0.0", 16], // RFC1918 private
-    ["198.18.0.0", 15], // Benchmarking
-    ["198.51.100.0", 24], // TEST-NET-2
-    ["203.0.113.0", 24], // TEST-NET-3
-    ["224.0.0.0", 4], // Multicast
-    ["240.0.0.0", 4], // Reserved / broadcast
-  ];
-
-  return blockedRanges.some(([base, prefix]) => inCidr4(ipInt, base, prefix));
+  return BLOCKED_IPV4_CIDRS.some(([base, prefix]) => inCidr4(ipInt, base, prefix));
 }
 
-function extractMappedIpv4(ipv6: string): string | null {
-  const lower = ipv6.toLowerCase();
-  if (lower.startsWith("::ffff:")) {
-    const tail = lower.slice(7);
-    if (net.isIPv4(tail)) {
-      return tail;
-    }
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hexMatch && hexMatch[1] && hexMatch[2]) {
-      const hi = Number.parseInt(hexMatch[1], 16);
-      const lo = Number.parseInt(hexMatch[2], 16);
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    }
+function ipv6ToBigInt(ip: string): bigint {
+  const clean = (ip.split("%")[0] ?? "").toLowerCase();
+  if (!net.isIPv6(clean)) {
+    throw new SsrfValidationError("INVALID_IP", "Invalid IPv6 address.");
   }
-  return null;
+
+  let normalized = clean;
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1 or ::127.0.0.1) to 2 hex groups
+  const lastColon = normalized.lastIndexOf(":");
+  const tail = normalized.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const v4Int = ipv4ToInt(tail);
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const parts = normalized.split("::");
+  if (parts.length > 2) {
+    throw new SsrfValidationError("INVALID_IP", "Invalid IPv6 address.");
+  }
+
+  const left = parts[0] ? parts[0].split(":").filter((g) => g.length > 0) : [];
+  const right = parts[1] ? parts[1].split(":").filter((g) => g.length > 0) : [];
+  const missing = 8 - (left.length + right.length);
+  if (missing < 0 || (parts.length === 1 && missing !== 0)) {
+    throw new SsrfValidationError("INVALID_IP", "Invalid IPv6 address.");
+  }
+
+  const groups = [
+    ...left,
+    ...Array.from({ length: missing }, () => "0"),
+    ...right,
+  ];
+
+  let result = 0n;
+  for (const group of groups) {
+    const val = Number.parseInt(group, 16);
+    if (Number.isNaN(val) || val < 0 || val > 0xffff) {
+      throw new SsrfValidationError("INVALID_IP", "Invalid IPv6 address.");
+    }
+    result = (result << 16n) | BigInt(val);
+  }
+  return result;
+}
+
+function inCidr6(ipInt: bigint, base: string, prefix: number): boolean {
+  const baseInt = ipv6ToBigInt(base);
+  const shift = BigInt(128 - prefix);
+  return (ipInt >> shift) === (baseInt >> shift);
 }
 
 export function isBlockedIpv6(ip: string): boolean {
-  const clean = ip.split("%")[0]?.toLowerCase() ?? "";
-  if (clean === "::" || clean === "::1") {
-    return true;
-  }
-  const mapped4 = extractMappedIpv4(clean);
-  if (mapped4) {
-    return isBlockedIpv4(mapped4);
-  }
-  // IPv4-compatible IPv6 ::a.b.c.d
-  if (clean.startsWith("::") && net.isIPv4(clean.slice(2))) {
-    return isBlockedIpv4(clean.slice(2));
-  }
-  // NAT64 64:ff9b::/96 & 64:ff9b:1::/48
-  if (clean.startsWith("64:ff9b:")) {
-    return true;
-  }
-  // Discard-Only 100::/64
-  if (clean.startsWith("100::")) {
-    return true;
-  }
-  // Teredo 2001::/32 (2001:0:...) & Benchmarking 2001:2::/48
-  if (clean.startsWith("2001:0:") || clean.startsWith("2001::") || clean.startsWith("2001:2:")) {
-    return true;
-  }
-  // Deprecated site-local fec0::/10
-  if (/^fe[c-f][0-9a-f]:/.test(clean)) {
-    return true;
-  }
-  // Unique local fc00::/7 (fc.. or fd..)
-  if (clean.startsWith("fc") || clean.startsWith("fd")) {
-    return true;
-  }
-  // Link-local fe80::/10 (fe80..febf)
-  if (/^fe[89ab][0-9a-f]:/.test(clean)) {
-    return true;
-  }
-  // Multicast ff00::/8
-  if (clean.startsWith("ff")) {
-    return true;
-  }
-  // Documentation 2001:db8::/32
-  if (clean.startsWith("2001:db8:")) {
-    return true;
-  }
-  return false;
+  const ipInt = ipv6ToBigInt(ip);
+  return BLOCKED_IPV6_CIDRS.some(([base, prefix]) => inCidr6(ipInt, base, prefix));
 }
 
 export function isBlockedIp(ip: string): boolean {
@@ -229,9 +242,14 @@ export function validateUrlSyntax(
   };
 }
 
+export type DnsLookupFn = (
+  hostname: string,
+  options: { all: true; verbatim: true },
+) => Promise<Array<{ address: string; family: number }>>;
+
 export async function resolveAndValidateHost(
   hostname: string,
-  options: { allowPrivateNetwork?: boolean } = {},
+  options: { allowPrivateNetwork?: boolean; lookupFn?: DnsLookupFn } = {},
 ): Promise<string[]> {
   const bareHost = hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(bareHost) !== 0) {
@@ -244,9 +262,11 @@ export async function resolveAndValidateHost(
     return [bareHost];
   }
 
+  const dnsLookup: DnsLookupFn =
+    options.lookupFn ?? ((h, opts) => lookup(h, opts));
   let records: Array<{ address: string; family: number }>;
   try {
-    records = await lookup(bareHost, { all: true, verbatim: true });
+    records = await dnsLookup(bareHost, { all: true, verbatim: true });
   } catch {
     throw new SsrfValidationError(
       "DNS_RESOLUTION_FAILED",
@@ -267,7 +287,7 @@ export async function resolveAndValidateHost(
       if (isBlockedIp(ip)) {
         throw new SsrfValidationError(
           "BLOCKED_RESOLVED_IP",
-          `Host "${hostname}" resolved to a blocked IP address (${ip}).`,
+          `Host "${hostname}" resolved to a blocked network address.`,
         );
       }
     }
@@ -278,7 +298,7 @@ export async function resolveAndValidateHost(
 
 export async function validateSafeTargetUrl(
   rawUrl: string,
-  options: { allowPrivateNetwork?: boolean } = {},
+  options: { allowPrivateNetwork?: boolean; lookupFn?: DnsLookupFn } = {},
 ): Promise<ValidatedUrl & { resolvedIps: string[] }> {
   const validated = validateUrlSyntax(rawUrl, options);
   const resolvedIps = await resolveAndValidateHost(validated.hostname, options);

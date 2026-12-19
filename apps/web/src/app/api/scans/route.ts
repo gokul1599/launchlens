@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import {
   ScanConfigSchema,
   SsrfValidationError,
@@ -6,6 +6,9 @@ import {
   validateSafeTargetUrl,
 } from "@launchlens/shared";
 import { checkAndIncrementRateLimit, createScanJob } from "@launchlens/database";
+import { executeScanInSandbox, isSandboxExecutionEnabled } from "@/lib/sandbox-runner";
+
+export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
   let rawBody: unknown;
@@ -24,8 +27,9 @@ export async function POST(req: NextRequest) {
   }
 
   const clientIp =
+    req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() ??
+    req.headers.get("x-real-ip")?.trim() ??
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
     "local-client";
 
   try {
@@ -54,6 +58,16 @@ export async function POST(req: NextRequest) {
       normalizedUrl: validated.normalizedUrl,
       configuration: config,
     });
+
+    if (isSandboxExecutionEnabled()) {
+      after(async () => {
+        try {
+          await executeScanInSandbox(created.jobId);
+        } catch (bgErr) {
+          console.error("[POST /api/scans] Sandbox execution trigger failed:", bgErr);
+        }
+      });
+    }
 
     return NextResponse.json(
       {

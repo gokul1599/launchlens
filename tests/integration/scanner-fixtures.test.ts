@@ -2,9 +2,12 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { runWebsiteScan } from "@launchlens/scanner";
+import { runBrokenLinksAudit, runPerformanceAudit } from "@launchlens/audit-engines";
 
 let server: Server;
 let baseUrl: string;
+const activeSlowTimers = new Set<ReturnType<typeof setTimeout>>();
+let onSlowRequestHit: (() => void) | null = null;
 
 before(async () => {
   server = createServer((req, res) => {
@@ -111,6 +114,23 @@ before(async () => {
       return;
     }
 
+    if (url === "/slow") {
+      onSlowRequestHit?.();
+      const timer = setTimeout(() => {
+        activeSlowTimers.delete(timer);
+        if (!res.writableEnded) {
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end("<html><head><title>Slow</title></head><body><h1>Eventually loaded</h1></body></html>");
+        }
+      }, 15_000);
+      activeSlowTimers.add(timer);
+      req.on("close", () => {
+        clearTimeout(timer);
+        activeSlowTimers.delete(timer);
+      });
+      return;
+    }
+
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("Not Found");
   });
@@ -126,6 +146,10 @@ before(async () => {
 });
 
 after(async () => {
+  for (const timer of activeSlowTimers) {
+    clearTimeout(timer);
+  }
+  activeSlowTimers.clear();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
@@ -196,5 +220,101 @@ describe("Scanner Integration (Fixture Sites)", () => {
       config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
     });
     assert.equal(errorReport.pages[0]?.statusCode, 500);
+  });
+
+  it("cancels an active page scan promptly and preserves the cancellation reason", async () => {
+    const controller = new AbortController();
+    const expectedReason = new Error("User cancelled active scan");
+    expectedReason.name = "AbortError";
+
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+    let enteredScanningPage = false;
+
+    onSlowRequestHit = () => {
+      if (enteredScanningPage && !controller.signal.aborted) {
+        cancelTimer = setTimeout(() => {
+          controller.abort(expectedReason);
+        }, 100);
+      }
+    };
+
+    const startedAt = Date.now();
+    try {
+      await assert.rejects(
+        () =>
+          runWebsiteScan({
+            url: `${baseUrl}/slow`,
+            config: {
+              maxPages: 1,
+              timeoutMs: 20_000,
+              runLighthouse: false,
+              allowPrivateNetwork: true,
+            },
+            signal: controller.signal,
+            onProgress: (event) => {
+              if (event.stage === "scanning_page") {
+                enteredScanningPage = true;
+              }
+            },
+          }),
+        (err: unknown) => {
+          assert.equal(err, expectedReason);
+          return true;
+        },
+      );
+      const elapsedMs = Date.now() - startedAt;
+      assert.equal(enteredScanningPage, true);
+      assert.ok(
+        elapsedMs < 10_000,
+        `Expected cancellation well before 15000ms delay, took ${elapsedMs}ms`,
+      );
+    } finally {
+      onSlowRequestHit = null;
+      if (cancelTimer) clearTimeout(cancelTimer);
+    }
+  });
+
+  it("propagates overall scan cancellation in broken-link audit without converting to links-inconclusive", async () => {
+    const controller = new AbortController();
+    const timeoutReason = new Error("Overall scan timed out during link check");
+    timeoutReason.name = "TimeoutError";
+
+    const cancelTimer = setTimeout(() => {
+      controller.abort(timeoutReason);
+    }, 100);
+
+    try {
+      await assert.rejects(
+        () =>
+          runBrokenLinksAudit({
+            pageUrl: `${baseUrl}/healthy`,
+            links: [`${baseUrl}/slow`],
+            allowPrivateNetwork: true,
+            timeoutMs: 10_000,
+            signal: controller.signal,
+          }),
+        (err: unknown) => {
+          assert.equal(err, timeoutReason);
+          return true;
+        },
+      );
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+  });
+
+  it("propagates cancellation reason from runPerformanceAudit instead of returning inconclusive error", async () => {
+    const controller = new AbortController();
+    const cancelReason = new Error("Cancelled before Lighthouse");
+    cancelReason.name = "AbortError";
+    controller.abort(cancelReason);
+
+    await assert.rejects(
+      () => runPerformanceAudit(`${baseUrl}/healthy`, 10_000, controller.signal),
+      (err: unknown) => {
+        assert.equal(err, cancelReason);
+        return true;
+      },
+    );
   });
 });

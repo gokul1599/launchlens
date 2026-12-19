@@ -92,6 +92,35 @@ export async function verifyScanAccess(
   return rows.length > 0;
 }
 
+export async function claimScanJobById(
+  jobId: string,
+  leaseMs = 120000,
+): Promise<DbJobRow | null> {
+  const db = getDb();
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + leaseMs);
+
+  const [updated] = await db
+    .update(scanJobs)
+    .set({
+      status: "running",
+      startedAt: now,
+      workerLeaseUntil: leaseUntil,
+      progressStage: "starting",
+      progressMessage: "Provisioning isolated scan sandbox...",
+    })
+    .where(
+      and(
+        eq(scanJobs.id, jobId),
+        eq(scanJobs.status, "queued"),
+        gt(scanJobs.expiresAt, now),
+      ),
+    )
+    .returning();
+
+  return updated ?? null;
+}
+
 export async function claimNextScanJob(leaseMs = 120000): Promise<DbJobRow | null> {
   const db = getDb();
   const now = new Date();
@@ -294,7 +323,12 @@ export async function failScanJob(
       progressMessage: errorMessage,
       workerLeaseUntil: null,
     })
-    .where(eq(scanJobs.id, jobId));
+    .where(
+      and(
+        eq(scanJobs.id, jobId),
+        or(eq(scanJobs.status, "queued"), eq(scanJobs.status, "running")),
+      ),
+    );
 }
 
 export async function cancelScanJob(jobId: string): Promise<boolean> {
@@ -325,6 +359,7 @@ export async function getScanJobStatus(jobId: string): Promise<{
   status: ScanJobStatus;
   progressStage: string;
   progressMessage: string;
+  maxPages: number;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -335,13 +370,19 @@ export async function getScanJobStatus(jobId: string): Promise<{
   const db = getDb();
   const [job] = await db.select().from(scanJobs).where(eq(scanJobs.id, jobId)).limit(1);
   if (!job) return null;
+  const isExpired =
+    job.expiresAt.getTime() <= Date.now() &&
+    (job.status === "queued" || job.status === "running");
   return {
     id: job.id,
     targetUrl: job.targetUrl,
     normalizedUrl: job.normalizedUrl,
-    status: job.status,
-    progressStage: job.progressStage,
-    progressMessage: job.progressMessage,
+    status: isExpired ? "expired" : job.status,
+    progressStage: isExpired ? "expired" : job.progressStage,
+    progressMessage: isExpired
+      ? "Scan job expired before completion."
+      : job.progressMessage,
+    maxPages: job.configuration.maxPages,
     createdAt: job.createdAt.toISOString(),
     startedAt: job.startedAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,

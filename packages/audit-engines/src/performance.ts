@@ -2,7 +2,12 @@ import { existsSync } from "node:fs";
 import lighthouse from "lighthouse";
 import { launch } from "chrome-launcher";
 import { chromium } from "playwright";
-import type { PerformanceMetrics } from "@launchlens/shared";
+import {
+  getAbortReason,
+  raceWithAbort,
+  throwIfAborted,
+  type PerformanceMetrics,
+} from "@launchlens/shared";
 import type { RawIssue } from "@launchlens/recommendation-engine";
 
 export interface PerformanceAuditOutput {
@@ -14,8 +19,28 @@ export interface PerformanceAuditOutput {
 export async function runPerformanceAudit(
   pageUrl: string,
   timeoutMs = 45000,
+  signal?: AbortSignal,
 ): Promise<PerformanceAuditOutput> {
+  throwIfAborted(signal, "Scan cancelled.");
+
   let chrome: Awaited<ReturnType<typeof launch>> | undefined;
+  let chromeKilled = false;
+
+  const safeKillChrome = () => {
+    if (!chrome || chromeKilled) return;
+    chromeKilled = true;
+    try {
+      chrome.kill();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+
+  const onAbort = () => {
+    safeKillChrome();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   try {
     const pwPath = chromium.executablePath();
     const chromePath =
@@ -29,18 +54,24 @@ export async function runPerformanceAudit(
         "--disable-dev-shm-usage",
       ],
     });
+    throwIfAborted(signal, "Scan cancelled.");
 
-    const runnerResult = await lighthouse(
-      pageUrl,
-      {
-        port: chrome.port,
-        output: "json",
-        onlyCategories: ["performance"],
-        logLevel: "error",
-        maxWaitForLoad: timeoutMs,
-      },
-      undefined,
+    const runnerResult = await raceWithAbort(
+      lighthouse(
+        pageUrl,
+        {
+          port: chrome.port,
+          output: "json",
+          onlyCategories: ["performance"],
+          logLevel: "error",
+          maxWaitForLoad: timeoutMs,
+        },
+        undefined,
+      ),
+      signal,
+      safeKillChrome,
     );
+    throwIfAborted(signal, "Scan cancelled.");
 
     const lhr = runnerResult?.lhr;
     if (!lhr) {
@@ -99,18 +130,16 @@ export async function runPerformanceAudit(
 
     return { metrics, issues };
   } catch (err) {
+    if (signal?.aborted) {
+      throw getAbortReason(signal);
+    }
     return {
       metrics: null,
       issues: [],
       error: err instanceof Error ? err.message : "Lighthouse execution failed.",
     };
   } finally {
-    if (chrome) {
-      try {
-        chrome.kill();
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
+    signal?.removeEventListener("abort", onAbort);
+    safeKillChrome();
   }
 }
