@@ -1,4 +1,10 @@
-import { validateSafeTargetUrl, SsrfValidationError } from "@launchlens/shared";
+import {
+  SsrfValidationError,
+  createLinkedAbortSignal,
+  getAbortReason,
+  throwIfAborted,
+  validateSafeTargetUrl,
+} from "@launchlens/shared";
 import type { RawIssue } from "@launchlens/recommendation-engine";
 
 export interface LinkCheckOptions {
@@ -8,12 +14,13 @@ export interface LinkCheckOptions {
   timeoutMs?: number;
   maxLinks?: number;
   concurrency?: number;
+  signal?: AbortSignal;
 }
 
 async function checkSingleLink(
   linkUrl: string,
   pageOrigin: string,
-  options: { allowPrivateNetwork: boolean; timeoutMs: number },
+  options: { allowPrivateNetwork: boolean; timeoutMs: number; signal?: AbortSignal },
 ): Promise<RawIssue | null> {
   const isInternal = new URL(linkUrl).origin === pageOrigin;
   let currentUrl = linkUrl;
@@ -21,6 +28,8 @@ async function checkSingleLink(
   let hops = 0;
 
   while (hops <= 5) {
+    throwIfAborted(options.signal, "Scan cancelled.");
+
     if (visited.has(currentUrl)) {
       return {
         ruleId: "links-redirect-chain",
@@ -38,6 +47,7 @@ async function checkSingleLink(
         allowPrivateNetwork: options.allowPrivateNetwork,
       });
     } catch (err) {
+      throwIfAborted(options.signal, "Scan cancelled.");
       if (err instanceof SsrfValidationError) {
         return {
           ruleId: "links-redirect-chain",
@@ -51,11 +61,14 @@ async function checkSingleLink(
       return null;
     }
 
+    throwIfAborted(options.signal, "Scan cancelled.");
+
+    const linked = createLinkedAbortSignal(options.timeoutMs, options.signal);
     try {
       const response = await fetch(currentUrl, {
         method: "GET",
         redirect: "manual",
-        signal: AbortSignal.timeout(options.timeoutMs),
+        signal: linked.signal,
         headers: {
           "User-Agent": "LaunchLensBot/0.1 (+https://github.com/gokul1599/launchlens)",
         },
@@ -63,6 +76,7 @@ async function checkSingleLink(
 
       // Consume/cancel body to avoid socket leaks
       await response.body?.cancel().catch(() => undefined);
+      throwIfAborted(options.signal, "Scan cancelled.");
 
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get("location");
@@ -106,6 +120,9 @@ async function checkSingleLink(
 
       return null;
     } catch (err) {
+      if (options.signal?.aborted) {
+        throw getAbortReason(options.signal);
+      }
       const isTimeout =
         err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
       const message = err instanceof Error ? err.message : "Request failed";
@@ -127,6 +144,8 @@ async function checkSingleLink(
         affectedUrl: linkUrl,
         evidence: `Unreachable link (${currentUrl}): ${message}`,
       };
+    } finally {
+      linked.cleanup();
     }
   }
 
@@ -140,6 +159,8 @@ async function checkSingleLink(
 }
 
 export async function runBrokenLinksAudit(options: LinkCheckOptions): Promise<RawIssue[]> {
+  throwIfAborted(options.signal, "Scan cancelled.");
+
   const pageOrigin = new URL(options.pageUrl).origin;
   const maxLinks = options.maxLinks ?? 30;
   const concurrency = options.concurrency ?? 4;
@@ -151,18 +172,22 @@ export async function runBrokenLinksAudit(options: LinkCheckOptions): Promise<Ra
   let index = 0;
 
   async function worker() {
-    while (index < targets.length) {
+    while (!options.signal?.aborted && index < targets.length) {
+      throwIfAborted(options.signal, "Scan cancelled.");
       const currentIdx = index++;
       const target = targets[currentIdx];
       if (!target) continue;
       const issue = await checkSingleLink(target, pageOrigin, {
         allowPrivateNetwork,
         timeoutMs,
+        signal: options.signal,
       });
       if (issue) issues.push(issue);
     }
+    throwIfAborted(options.signal, "Scan cancelled.");
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, targets.length || 1) }, worker));
+  throwIfAborted(options.signal, "Scan cancelled.");
   return issues;
 }
