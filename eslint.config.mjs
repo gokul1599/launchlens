@@ -7,6 +7,7 @@ export default tseslint.config(
       "**/node_modules/**",
       "**/.next/**",
       "**/dist/**",
+      "**/.sandbox-build/**",
       "**/coverage/**",
       "**/playwright-report/**",
       "**/test-results/**",
@@ -15,6 +16,15 @@ export default tseslint.config(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        process: "readonly",
+      },
+    },
+  },
   {
     rules: {
       "@typescript-eslint/no-unused-vars": [

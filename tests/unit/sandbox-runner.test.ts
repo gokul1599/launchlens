@@ -285,6 +285,7 @@ describe("executeScanInSandbox (Mocked Sandbox)", () => {
         while (!signal?.aborted) {
           await new Promise((r) => setTimeout(r, 20));
         }
+        yield* [];
       },
       async wait({ signal } = {}) {
         await new Promise<void>((_, reject) => {
