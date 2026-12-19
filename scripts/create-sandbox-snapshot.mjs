@@ -19,6 +19,7 @@ async function main() {
   }
 
   const sandbox = await Sandbox.create({
+    image: "vercel/sandbox/node:24",
     timeout: 600_000,
     resources: { vcpus: 2 },
     networkPolicy: "allow-all",
@@ -41,28 +42,70 @@ async function main() {
       throw new Error(`npm install failed:\n${await installRes.stderr()}`);
     }
 
-    const pwInstallRes = await sandbox.runCommand({
+    const versionRes = await sandbox.runCommand({
+      cmd: "node",
+      args: [
+        "-e",
+        "import('playwright/package.json', { with: { type: 'json' } }).then((m) => console.log(`node=${process.version} playwright=${m.default.version}`))",
+      ],
+      cwd: WORKER_DIR,
+      timeoutMs: 15_000,
+    });
+    if (versionRes.exitCode !== 0) {
+      throw new Error(`Version check failed:\n${await versionRes.stderr()}`);
+    }
+    console.log(`[create-sandbox-snapshot] Runtime versions: ${(await versionRes.stdout()).trim()}`);
+
+    const depsInstallRes = await sandbox.runCommand({
       cmd: "npx",
-      args: ["playwright", "install", "chromium", "--with-deps"],
+      args: ["playwright", "install-deps", "chromium"],
       cwd: WORKER_DIR,
       sudo: true,
       timeoutMs: 300_000,
     });
-    if (pwInstallRes.exitCode !== 0) {
-      throw new Error(`playwright install failed:\n${await pwInstallRes.stderr()}`);
+    if (depsInstallRes.exitCode !== 0) {
+      throw new Error(
+        `playwright install-deps failed:\n${await depsInstallRes.stderr()}`,
+      );
+    }
+
+    const browserInstallRes = await sandbox.runCommand({
+      cmd: "npx",
+      args: ["playwright", "install", "chromium"],
+      cwd: WORKER_DIR,
+      timeoutMs: 300_000,
+    });
+    if (browserInstallRes.exitCode !== 0) {
+      throw new Error(
+        `playwright install chromium failed:\n${await browserInstallRes.stderr()}`,
+      );
     }
 
     const verifyRes = await sandbox.runCommand({
       cmd: "node",
       args: [
         "-e",
-        "import('playwright').then(async ({ chromium }) => { const b = await chromium.launch({ headless: true, args: ['--no-sandbox'] }); await b.close(); console.log('CHROMIUM_OK'); })",
+        [
+          "import { existsSync } from 'node:fs';",
+          "import { chromium } from 'playwright';",
+          "const execPath = chromium.executablePath();",
+          "const exists = existsSync(execPath);",
+          "console.log(`HOME=${process.env.HOME ?? ''} executablePath=${execPath} exists=${exists}`);",
+          "if (!exists) { console.error(`Missing Chromium executable at ${execPath}`); process.exit(1); }",
+          "const b = await chromium.launch({ headless: true, args: ['--no-sandbox'] });",
+          "await b.close();",
+          "console.log('CHROMIUM_OK');",
+        ].join(" "),
       ],
       cwd: WORKER_DIR,
       timeoutMs: 30_000,
     });
-    if (verifyRes.exitCode !== 0) {
-      throw new Error(`Chromium verification failed:\n${await verifyRes.stderr()}`);
+    const verifyStdout = await verifyRes.stdout();
+    console.log(`[create-sandbox-snapshot] Verify stdout: ${verifyStdout.trim()}`);
+    if (verifyRes.exitCode !== 0 || !verifyStdout.includes("CHROMIUM_OK")) {
+      throw new Error(
+        `Chromium verification failed (exitCode=${verifyRes.exitCode}):\n${await verifyRes.stderr()}`,
+      );
     }
 
     const snapshot = await sandbox.snapshot({ expiration: 0 });

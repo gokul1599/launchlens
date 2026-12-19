@@ -167,3 +167,4 @@ playwright-report/
 
 # Sandbox worker build staging
 .sandbox-build/
+.env*
