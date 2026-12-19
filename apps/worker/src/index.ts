@@ -10,7 +10,11 @@ import {
   updateJobProgress,
 } from "@launchlens/database";
 import { runWebsiteScan } from "@launchlens/scanner";
-import { SsrfValidationError } from "@launchlens/shared";
+import {
+  SsrfValidationError,
+  isCancellationError,
+  isTimeoutError,
+} from "@launchlens/shared";
 
 function loadEnv() {
   const candidates = [
@@ -81,7 +85,14 @@ async function processOnce(): Promise<boolean> {
       console.log(`[worker] Aborted cancelled job ${job.id}.`);
       return true;
     }
-    const code = err instanceof SsrfValidationError ? err.code : "SCAN_FAILED";
+    const code =
+      err instanceof SsrfValidationError
+        ? err.code
+        : isTimeoutError(err)
+          ? "SCAN_TIMEOUT"
+          : isCancellationError(err)
+            ? "SCAN_CANCELLED"
+            : "SCAN_FAILED";
     const message = err instanceof Error ? err.message : "Unexpected worker error.";
     console.error(`[worker] Failed job ${job.id} (${code}): ${message}`);
     await failScanJob(job.id, code, message);

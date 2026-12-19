@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   cancelScanJob,
   claimNextScanJob,
+  claimScanJobById,
   createScanJob,
   deleteExpiredScans,
   deleteScanById,
@@ -182,6 +183,30 @@ describe("Neon Database & Worker Lifecycle Integration", { skip: !hasDb }, () =>
       const job = await getScanJobStatus(created.jobId);
       assert.equal(job?.status, "failed");
       assert.equal(job?.errorCode, "DNS_FAILED");
+    } finally {
+      await deleteScanById(created.jobId);
+    }
+  });
+
+  it("claims a specific queued job atomically once and prevents failScanJob from overwriting cancelled", async () => {
+    const created = await createScanJob({
+      targetUrl: "https://atomic-claim.example",
+      normalizedUrl: "https://atomic-claim.example/",
+      configuration: ScanConfigSchema.parse({ maxPages: 3 }),
+    });
+    try {
+      const [first, second] = await Promise.all([
+        claimScanJobById(created.jobId, 60000),
+        claimScanJobById(created.jobId, 60000),
+      ]);
+      const claimedCount = [first, second].filter(Boolean).length;
+      assert.equal(claimedCount, 1);
+
+      assert.equal(await cancelScanJob(created.jobId), true);
+      await failScanJob(created.jobId, "LATE_ERROR", "Should not overwrite cancelled");
+      const status = await getScanJobStatus(created.jobId);
+      assert.equal(status?.status, "cancelled");
+      assert.equal(status?.maxPages, 3);
     } finally {
       await deleteScanById(created.jobId);
     }

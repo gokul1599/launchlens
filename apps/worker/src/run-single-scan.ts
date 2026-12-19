@@ -1,4 +1,5 @@
 ﻿import { readFile } from "node:fs/promises";
+import { ZodError } from "zod";
 import {
   ScanConfigSchema,
   SsrfValidationError,
@@ -102,6 +103,9 @@ main().catch((error: unknown) => {
   } else if (isCancellationError(error)) {
     code = "SCAN_CANCELLED";
     message = "The scan was cancelled.";
+  } else if (error instanceof SyntaxError || error instanceof ZodError) {
+    code = "SCAN_INPUT_INVALID";
+    message = "The Sandbox received invalid scan input.";
   } else if (error instanceof Error) {
     if (error.message === "SCAN_INPUT_INVALID") {
       code = "SCAN_INPUT_INVALID";

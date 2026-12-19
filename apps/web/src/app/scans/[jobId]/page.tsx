@@ -21,6 +21,7 @@ interface JobPayload {
   status: ScanJobStatus;
   progressStage: string;
   progressMessage: string;
+  maxPages?: number;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -94,6 +95,13 @@ export default function ScanResultPage({
         }
 
         if (data.job.status === "queued" || data.job.status === "running") {
+          const ageMs = Date.now() - new Date(data.job.createdAt).getTime();
+          if (data.job.status === "queued" && ageMs > 10 * 60 * 1000) {
+            setError(
+              "Scan remained queued without an active worker or sandbox. Please retry.",
+            );
+            return;
+          }
           timer = setTimeout(poll, 1500);
         }
       } catch {
@@ -157,7 +165,7 @@ export default function ScanResultPage({
       const res = await fetch("/api/scans", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: job.targetUrl, maxPages: 5 }),
+        body: JSON.stringify({ url: job.targetUrl, maxPages: job.maxPages ?? 5 }),
       });
       const data = (await res.json()) as { reportUrl?: string; error?: string };
       if (res.ok && data.reportUrl) {
@@ -302,7 +310,7 @@ export default function ScanResultPage({
               Ensure the LaunchLens scanning worker is running (<code>npm run dev:worker</code>).
             </p>
           </div>
-        ) : job.status === "failed" || job.status === "cancelled" ? (
+        ) : job.status === "failed" || job.status === "cancelled" || job.status === "expired" ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-6">
             <h1 className="text-lg font-bold capitalize text-amber-950">Scan {job.status}</h1>
             <p className="mt-1 text-sm text-amber-900">
