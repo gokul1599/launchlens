@@ -7,6 +7,7 @@ import {
   updateJobProgress,
 } from "@launchlens/database";
 import {
+  ALL_BLOCKED_CIDRS,
   SANDBOX_INPUT_PATH,
   SANDBOX_MAX_INPUT_BYTES,
   SandboxProtocolError,
@@ -28,18 +29,7 @@ const WORKER_ENTRYPOINT = `${WORKER_DIR}/run-single-scan.mjs`;
 export const SANDBOX_NETWORK_POLICY: NetworkPolicy = {
   allow: ["*"],
   subnets: {
-    deny: [
-      "10.0.0.0/8",
-      "172.16.0.0/12",
-      "192.168.0.0/16",
-      "127.0.0.0/8",
-      "169.254.0.0/16",
-      "100.64.0.0/10",
-      "0.0.0.0/8",
-      "::1/128",
-      "fc00::/7",
-      "fe80::/10",
-    ],
+    deny: [...ALL_BLOCKED_CIDRS],
   },
 };
 

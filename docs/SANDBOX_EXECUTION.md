@@ -53,6 +53,17 @@ The Sandbox worker bundle is built with `esbuild` from `apps/worker/src/run-sing
 
 ## Network Security & Residual Risks
 
-- `allowPrivateNetwork: false` is forced in `POST /api/scans`, `apps/worker/src/run-single-scan.ts`, and `apps/web/src/lib/sandbox-runner.ts`.
-- `Sandbox.create` applies a `networkPolicy` allowing public web traffic (`allow: ["*"]`) while explicitly denying private, loopback, link-local/cloud metadata, and CGNAT subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `169.254.0.0/16`, `100.64.0.0/10`, `0.0.0.0/8`, `::1/128`, `fc00::/7`, `fe80::/10`).
-- **Residual Risk:** If DNS rebinding resolves a public domain to an internal IP after initial validation, the Sandbox `subnets.deny` policy provides network-layer enforcement inside the Sandbox proxy; however, any provider-specific internal hostnames not covered by CIDR rules depend on Vercel Sandbox's proxy isolation.
+LaunchLens separates SSRF defense into three distinct layers:
+
+1. **Application-level URL & DNS validation (`packages/shared/src/security/ssrf.ts`):**
+   - `allowPrivateNetwork: false` is forced in `POST /api/scans`, `apps/worker/src/run-single-scan.ts`, and `apps/web/src/lib/sandbox-runner.ts`.
+   - `validateSafeTargetUrl()` validates URL syntax, HTTP/HTTPS scheme, standard ports (`80`, `443`, `8080`, `8443`), embedded credentials, blocked hostnames/suffixes, and DNS-resolved IPv4/IPv6 addresses against `BLOCKED_IPV4_CIDRS` and `BLOCKED_IPV6_CIDRS` (including conservative blocking of all `::/96` IPv4-compatible and `::ffff:0:0/96` IPv4-mapped IPv6 addresses).
+2. **Playwright request interception (`packages/scanner/src/index.ts`):**
+   - Playwright runs with `serviceWorkers: "block"`, closes unexpected popups (`page.on("popup", ...)`), enforces `maxRequests`, and validates every HTTP/HTTPS request and redirect destination via `context.route("**/*", ...)` + `validateSafeTargetUrl()`.
+3. **Sandbox network-policy configuration (`apps/web/src/lib/sandbox-runner.ts`):**
+   - `Sandbox.create` configures `SANDBOX_NETWORK_POLICY` (`allow: ["*"]`, `subnets.deny: [...ALL_BLOCKED_CIDRS]`) using the exact same blocked CIDR list as `ssrf.ts`.
+   - Snapshot-building (`scripts/create-sandbox-snapshot.mjs`) runs separately with `"allow-all"` only during build-time package installation.
+
+### Limitations & Unverified Live Firewall Enforcement
+- **DNS Rebinding, Server-Side `3xx` Redirects, & Non-HTTP Paths:** Application-level `validateSafeTargetUrl()` does not pin resolved IPs onto Chromium sockets (to preserve TLS SNI, certificate validation, and `Host` headers). Furthermore, Playwright's `context.route("**/*", ...)` with `route.continue()` validates initial navigations, subresources, iframes, and JS-initiated navigations, but Chromium does not re-route server-side `3xx` HTTP redirect hops through `context.route()` (whereas `runBrokenLinksAudit` uses `redirect: "manual"` and validates each `Location` hop). Consequently, DNS rebinding, server-side `3xx` browser redirects, Chrome/Lighthouse subprocesses, WebSockets, and WebRTC rely on `SANDBOX_NETWORK_POLICY` at the Sandbox network proxy layer.
+- **Live Firewall Enforcement Status:** `SANDBOX_NETWORK_POLICY` has been validated locally against `@vercel/sandbox`'s `parseNetworkPolicy()`, **not** tested against a live Vercel Sandbox deployment. Actual runtime egress enforcement depends on Vercel Sandbox's network proxy and must be verified in a live Sandbox environment before enabling public scanning.

@@ -42,6 +42,49 @@ export interface RunScanOptions {
   onProgress?: (event: ScanProgressEvent) => void;
 }
 
+export function createScanRouteHandler(options: {
+  allowPrivateNetwork: boolean;
+  maxRequests: number;
+  signal?: AbortSignal;
+}) {
+  let requestCount = 0;
+
+  return async (route: import("playwright").Route): Promise<void> => {
+    if (options.signal?.aborted) {
+      await route.abort("failed");
+      return;
+    }
+    const reqUrl = route.request().url();
+    if (reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) {
+      await route.continue();
+      return;
+    }
+    requestCount += 1;
+    if (requestCount > options.maxRequests) {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    try {
+      const parsed = new URL(reqUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      try {
+        await validateSafeTargetUrl(reqUrl, {
+          allowPrivateNetwork: options.allowPrivateNetwork,
+        });
+      } catch {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      await route.continue();
+    } catch {
+      await route.abort("blockedbyclient");
+    }
+  };
+}
+
 async function launchPlaywrightBrowser(timeoutMs: number): Promise<Browser> {
   const args = ["--no-sandbox", "--disable-dev-shm-usage"];
   try {
@@ -138,44 +181,17 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
     context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
       userAgent: "LaunchLensBot/0.1 (+https://github.com/gokul1599/launchlens)",
+      serviceWorkers: "block",
     });
 
-    let requestCount = 0;
-
-    await context.route("**/*", async (route) => {
-      if (options.signal?.aborted) {
-        await route.abort("failed");
-        return;
-      }
-      const reqUrl = route.request().url();
-      if (reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) {
-        await route.continue();
-        return;
-      }
-      requestCount += 1;
-      if (requestCount > config.maxRequests) {
-        await route.abort("blockedbyclient");
-        return;
-      }
-      try {
-        const parsed = new URL(reqUrl);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          await route.abort("blockedbyclient");
-          return;
-        }
-        try {
-          await validateSafeTargetUrl(reqUrl, {
-            allowPrivateNetwork: config.allowPrivateNetwork,
-          });
-        } catch {
-          await route.abort("blockedbyclient");
-          return;
-        }
-        await route.continue();
-      } catch {
-        await route.abort("blockedbyclient");
-      }
-    });
+    await context.route(
+      "**/*",
+      createScanRouteHandler({
+        allowPrivateNetwork: config.allowPrivateNetwork,
+        maxRequests: config.maxRequests,
+        signal: options.signal,
+      }),
+    );
 
     const queue: string[] = [validated.normalizedUrl];
     const visited = new Set<string>();
@@ -196,6 +212,9 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
       });
 
       const page = await context.newPage();
+      page.on("popup", (popup) => {
+        void popup.close().catch(() => undefined);
+      });
       activePage = page;
       const navStart = Date.now();
       let statusCode: number | null = null;
