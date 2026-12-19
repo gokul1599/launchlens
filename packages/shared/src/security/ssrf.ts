@@ -73,8 +73,12 @@ export const BLOCKED_IPV6_CIDRS: ReadonlyArray<readonly [string, number]> = [
   ["ff00::", 8], // Multicast
 ];
 
+export const ALL_BLOCKED_IPV4_CIDRS: readonly string[] = BLOCKED_IPV4_CIDRS.map(
+  ([base, prefix]) => `${base}/${prefix}`,
+);
+
 export const ALL_BLOCKED_CIDRS: readonly string[] = [
-  ...BLOCKED_IPV4_CIDRS.map(([base, prefix]) => `${base}/${prefix}`),
+  ...ALL_BLOCKED_IPV4_CIDRS,
   ...BLOCKED_IPV6_CIDRS.map(([base, prefix]) => `${base}/${prefix}`),
 ];
 

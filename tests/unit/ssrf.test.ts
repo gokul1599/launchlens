@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseNetworkPolicy } from "@vercel/sandbox";
 import {
-  ALL_BLOCKED_CIDRS,
+  ALL_BLOCKED_IPV4_CIDRS,
   SsrfValidationError,
   isBlockedIp,
   resolveAndValidateHost,
@@ -155,11 +155,11 @@ describe("SSRF & URL Security Validation", () => {
     );
   });
 
-  it("validates SANDBOX_NETWORK_POLICY consistency with ssrf.ts and @vercel/sandbox parseNetworkPolicy", () => {
+  it("validates SANDBOX_NETWORK_POLICY consistency with ssrf.ts IPv4 CIDRs and @vercel/sandbox parseNetworkPolicy", () => {
     const parsed = parseNetworkPolicy(SANDBOX_NETWORK_POLICY);
     assert.ok(parsed && typeof parsed === "object" && "subnets" in parsed);
-    assert.deepEqual(parsed.subnets?.deny, [...ALL_BLOCKED_CIDRS]);
-    assert.ok(parsed.subnets?.deny?.includes("::/96"));
-    assert.ok(parsed.subnets?.deny?.includes("::ffff:0:0/96"));
+    assert.deepEqual(parsed.subnets?.deny, [...ALL_BLOCKED_IPV4_CIDRS]);
+    assert.ok(parsed.subnets?.deny?.includes("169.254.0.0/16"));
+    assert.ok(parsed.subnets?.deny?.includes("127.0.0.0/8"));
   });
 });

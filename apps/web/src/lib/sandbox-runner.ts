@@ -7,7 +7,7 @@ import {
   updateJobProgress,
 } from "@launchlens/database";
 import {
-  ALL_BLOCKED_CIDRS,
+  ALL_BLOCKED_IPV4_CIDRS,
   SANDBOX_INPUT_PATH,
   SANDBOX_MAX_INPUT_BYTES,
   SandboxProtocolError,
@@ -29,7 +29,10 @@ const WORKER_ENTRYPOINT = `${WORKER_DIR}/run-single-scan.mjs`;
 export const SANDBOX_NETWORK_POLICY: NetworkPolicy = {
   allow: ["*"],
   subnets: {
-    deny: [...ALL_BLOCKED_CIDRS],
+    // Vercel Sandbox live API currently rejects IPv6 CIDRs in subnets.deny (HTTP 400).
+    // IPv4 private/reserved/metadata CIDRs are enforced at the Sandbox firewall;
+    // IPv6 ranges remain enforced by ssrf.ts and Playwright context.route().
+    deny: [...ALL_BLOCKED_IPV4_CIDRS],
   },
 };
 
