@@ -1,4 +1,6 @@
 ﻿import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { ZodError } from "zod";
 import {
   ScanConfigSchema,
@@ -6,6 +8,7 @@ import {
   createAbortError,
   isCancellationError,
   isTimeoutError,
+  redactSensitiveText,
   type ScanReport,
 } from "@launchlens/shared";
 import { runWebsiteScan } from "@launchlens/scanner";
@@ -90,32 +93,76 @@ async function main(): Promise<void> {
   emitResult({ ok: true, report });
 }
 
-main().catch((error: unknown) => {
-  let code = "SCAN_FAILED";
-  let message = "The website scan could not be completed.";
+const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 500;
 
+export function mapScanError(error: unknown): { code: string; message: string } {
   if (error instanceof SsrfValidationError) {
-    code = error.code;
-    message = error.message;
-  } else if (isTimeoutError(error)) {
-    code = "SCAN_TIMEOUT";
-    message = "The scan exceeded its configured time limit.";
-  } else if (isCancellationError(error)) {
-    code = "SCAN_CANCELLED";
-    message = "The scan was cancelled.";
-  } else if (error instanceof SyntaxError || error instanceof ZodError) {
-    code = "SCAN_INPUT_INVALID";
-    message = "The Sandbox received invalid scan input.";
-  } else if (error instanceof Error) {
+    return {
+      code: error.code,
+      message: redactSensitiveText(error.message).slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH),
+    };
+  }
+  if (isTimeoutError(error)) {
+    return {
+      code: "SCAN_TIMEOUT",
+      message: "The scan exceeded its configured time limit.",
+    };
+  }
+  if (isCancellationError(error)) {
+    return {
+      code: "SCAN_CANCELLED",
+      message: "The scan was cancelled.",
+    };
+  }
+  if (error instanceof SyntaxError || error instanceof ZodError) {
+    return {
+      code: "SCAN_INPUT_INVALID",
+      message: "The Sandbox received invalid scan input.",
+    };
+  }
+  if (error instanceof Error) {
     if (error.message === "SCAN_INPUT_INVALID") {
-      code = "SCAN_INPUT_INVALID";
-      message = "The Sandbox received invalid scan input.";
-    } else if (error.message === "SCAN_INPUT_TOO_LARGE") {
-      code = "SCAN_INPUT_TOO_LARGE";
-      message = "The Sandbox scan input exceeded its size limit.";
+      return {
+        code: "SCAN_INPUT_INVALID",
+        message: "The Sandbox received invalid scan input.",
+      };
     }
+    if (error.message === "SCAN_INPUT_TOO_LARGE") {
+      return {
+        code: "SCAN_INPUT_TOO_LARGE",
+        message: "The Sandbox scan input exceeded its size limit.",
+      };
+    }
+
+    const errorName = error.name?.trim() || "Error";
+    const firstLine = error.message
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    const diagnostic = firstLine
+      ? `${errorName}: ${firstLine}`
+      : `${errorName}: The website scan could not be completed.`;
+
+    return {
+      code: "SCAN_FAILED",
+      message: redactSensitiveText(diagnostic).slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH),
+    };
   }
 
-  emitResult({ ok: false, error: { code, message } });
-  process.exitCode = 1;
-});
+  return {
+    code: "SCAN_FAILED",
+    message: "Unexpected non-error failure during website scan.",
+  };
+}
+
+const isEntrypoint =
+  typeof process.argv[1] === "string" &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isEntrypoint) {
+  main().catch((error: unknown) => {
+    const mapped = mapScanError(error);
+    emitResult({ ok: false, error: mapped });
+    process.exitCode = 1;
+  });
+}

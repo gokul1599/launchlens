@@ -102,6 +102,7 @@ function defaultDeps(): SandboxRunnerDeps {
   return {
     createSandbox: (params) =>
       Sandbox.create({
+        persistent: false,
         source: params.source,
         timeout: params.timeout,
         resources: params.resources,

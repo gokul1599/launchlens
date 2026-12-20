@@ -65,10 +65,27 @@ export class SandboxProtocolError extends Error {
 
 export function redactSensitiveText(input: string): string {
   return input
-    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, "[REDACTED_DATABASE_URL]")
-    .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
-    .replace(/\bvcp_[A-Za-z0-9_-]+/g, "[REDACTED_TOKEN]")
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/g, "$1[REDACTED]@");
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`)]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(
+      /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/g,
+      "$1[REDACTED]@",
+    )
+    .replace(/(https?:\/\/[^\s"'`?#)]+)[?#][^\s"'`)]*/gi, "$1")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._+/=-]+/gi, "$1 [REDACTED]")
+    .replace(
+      /\b(Cookie|Set-Cookie|X-Api-Key)\s*[:=]\s*[^\r\n,;]+/gi,
+      "$1: [REDACTED]",
+    )
+    .replace(
+      /\bAuthorization\s*:\s*([^\r\n,;]+)/gi,
+      (match, value: string) =>
+        /^(?:Bearer|Basic)\b/i.test(value.trim()) ? match : "Authorization: [REDACTED]",
+    )
+    .replace(/\b(?:vcp|ghp|sk)_[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]+/g, "[REDACTED_TOKEN]")
+    .replace(
+      /\b(DATABASE_URL|VERCEL_TOKEN|VERCEL_OIDC_TOKEN|GEMINI_API_KEY|GROQ_API_KEY)\s*=\s*[^\s"'`]+/g,
+      "$1=[REDACTED]",
+    );
 }
 
 export class SandboxStdoutParser {
