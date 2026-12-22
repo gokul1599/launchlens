@@ -101,28 +101,98 @@ export const ScanConfigSchema = z.object({
 });
 export type ScanConfig = z.infer<typeof ScanConfigSchema>;
 
+export const ScanOutcomeSchema = z.enum([
+  "COMPLETED",
+  "COMPLETED_WITH_WARNINGS",
+  "FAILED",
+  "CANCELLED",
+]);
+export type ScanOutcome = z.infer<typeof ScanOutcomeSchema>;
+
+export const PageFailureClassificationSchema = z.enum([
+  "target_restricted",
+  "rate_limited",
+  "captcha_challenge",
+  "http_error",
+  "navigation_timeout",
+  "dns_failed",
+  "tls_error",
+  "connection_closed",
+  "ssrf_blocked",
+  "invalid_request_url",
+  "unsupported_protocol",
+  "request_budget_exhausted",
+  "redirect_loop",
+  "redirect_chain_too_long",
+  "page_creation_failed",
+  "unsupported_content",
+  "navigation_failed",
+]);
+export type PageFailureClassification = z.infer<typeof PageFailureClassificationSchema>;
+
+export const FailedPageSchema = z.object({
+  url: z.string(),
+  reason: z.string(),
+  classification: PageFailureClassificationSchema,
+  statusCode: z.number().nullable(),
+  stage: z.string(),
+});
+export type FailedPage = z.infer<typeof FailedPageSchema>;
+
+export const RequestBudgetStatsSchema = z.object({
+  documentCount: z.number(),
+  redirectCount: z.number(),
+  subresourceCount: z.number(),
+  totalCount: z.number(),
+  exhaustedSubresources: z.number(),
+  exhaustedDocuments: z.number(),
+  exhaustedRedirects: z.number(),
+  blockedSsrf: z.number(),
+  blockedProtocol: z.number(),
+  nonMainDocumentCount: z.number().optional(),
+  unknownFrameCount: z.number().optional(),
+  subresourceRedirectCount: z.number().optional(),
+  exhaustedNonMainDocuments: z.number().optional(),
+  exhaustedUnknownFrames: z.number().optional(),
+  exhaustedTotalRequests: z.number().optional(),
+  redirectLoopsBlocked: z.number().optional(),
+  redirectChainTooLongBlocked: z.number().optional(),
+  subresourceRedirectLoopsBlocked: z.number().optional(),
+  subresourceRedirectChainTooLongBlocked: z.number().optional(),
+  continueErrors: z.number().optional(),
+  cancelledRequests: z.number().optional(),
+});
+export type RequestBudgetStats = z.infer<typeof RequestBudgetStatsSchema>;
+
 export const ScanReportSchema = z.object({
   id: z.string(),
   targetUrl: z.string(),
   normalizedUrl: z.string(),
   createdAt: z.string(),
   scannerVersion: z.string(),
+  outcome: ScanOutcomeSchema.optional(),
   overallScore: z.number().min(0).max(100).nullable(),
   summary: z.object({
     totalFindings: z.number(),
     pagesScanned: z.number(),
+    pagesAttempted: z.number().optional(),
+    pagesFailed: z.number().optional(),
+    pagesSkipped: z.number().optional(),
+    auditFailures: z.number().optional(),
     highestPriorityCount: z.number(),
     findingCounts: FindingCountsSchema,
     headline: z.string(),
   }),
   categoryScores: z.array(CategoryScoreSchema),
   pages: z.array(PageResultSchema),
+  failedPages: z.array(FailedPageSchema).optional(),
   findings: z.array(FindingSchema),
   unassessedChecks: z.array(UnassessedCheckSchema),
   metadata: z.object({
     durationMs: z.number(),
     aiUsed: z.boolean(),
     measurementDisclaimer: z.string(),
+    requestBudget: RequestBudgetStatsSchema.optional(),
   }),
 });
 export type ScanReport = z.infer<typeof ScanReportSchema>;

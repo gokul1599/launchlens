@@ -199,10 +199,10 @@ describe("SSRF & Browser Network Isolation Integration", () => {
       },
     });
 
-    // 1 document + at most 19 subresources = 20 total
+    // Subresource budget is dedicated (20) out of 25 images, separate from document navigation
     assert.ok(
-      subresourceHits <= 19,
-      `Expected <= 19 subresources with maxRequests=20, got ${subresourceHits}`,
+      subresourceHits <= 20,
+      `Expected <= 20 subresources with maxRequests=20, got ${subresourceHits}`,
     );
   });
 

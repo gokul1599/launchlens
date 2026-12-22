@@ -1,7 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { Category, Finding, ScanReport, Severity } from "@launchlens/shared";
+import type {
+  Category,
+  Finding,
+  ScanReport,
+  Severity,
+} from "@launchlens/shared";
+import { hasRequestBudgetLimitations } from "@launchlens/shared/coverage";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -136,6 +142,97 @@ export function ReportDashboard({
               </a>
             </h2>
             <p className="mt-1 text-sm text-slate-600">{report.summary.headline}</p>
+            {(() => {
+              const pagesScanned = report.summary.pagesScanned ?? report.pages.length;
+              const pagesAttempted = report.summary.pagesAttempted;
+              const pagesFailed = report.summary.pagesFailed ?? report.failedPages?.length ?? 0;
+              const pagesSkipped = report.summary.pagesSkipped ?? 0;
+              const auditFailures = report.summary.auditFailures ?? 0;
+              const budget = report.metadata.requestBudget;
+              const hasBudgetLimits = hasRequestBudgetLimitations(budget);
+
+              const showWarning =
+                report.outcome === "COMPLETED_WITH_WARNINGS" ||
+                pagesFailed > 0 ||
+                pagesSkipped > 0 ||
+                auditFailures > 0 ||
+                hasBudgetLimits;
+
+              if (!showWarning) return null;
+
+              const details: string[] = [`${pagesScanned} scanned`];
+              if (typeof pagesAttempted === "number") {
+                details.push(`${pagesAttempted} attempted`);
+              }
+              if (pagesFailed > 0) {
+                details.push(`${pagesFailed} failed navigation(s)`);
+              }
+              if (pagesSkipped > 0) {
+                details.push(`${pagesSkipped} skipped (page limit reached)`);
+              }
+              if (auditFailures > 0) {
+                details.push(`${auditFailures} incomplete audit(s)`);
+              }
+
+              const budgetNotes: string[] = [];
+              if ((budget?.exhaustedDocuments ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedDocuments} document req(s)`);
+              }
+              if ((budget?.exhaustedRedirects ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedRedirects} redirect req(s)`);
+              }
+              if ((budget?.exhaustedNonMainDocuments ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedNonMainDocuments} iframe req(s)`);
+              }
+              if ((budget?.exhaustedUnknownFrames ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedUnknownFrames} unknown-frame req(s)`);
+              }
+              if ((budget?.exhaustedSubresources ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedSubresources} subresource req(s)`);
+              }
+              if ((budget?.subresourceRedirectLoopsBlocked ?? 0) > 0) {
+                budgetNotes.push(
+                  `${budget?.subresourceRedirectLoopsBlocked} subresource redirect loop(s)`,
+                );
+              }
+              if ((budget?.subresourceRedirectChainTooLongBlocked ?? 0) > 0) {
+                budgetNotes.push(
+                  `${budget?.subresourceRedirectChainTooLongBlocked} subresource redirect chain limit(s)`,
+                );
+              }
+              if ((budget?.continueErrors ?? 0) > 0) {
+                budgetNotes.push(`${budget?.continueErrors} request continue error(s)`);
+              }
+              if ((budget?.exhaustedTotalRequests ?? 0) > 0) {
+                budgetNotes.push(`${budget?.exhaustedTotalRequests} total-cap req(s)`);
+              }
+
+              return (
+                <div
+                  role="status"
+                  className="mt-2 inline-flex max-w-full flex-wrap items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Completed with warnings: {details.join(" · ")}
+                    {budgetNotes.length > 0
+                      ? `. Request-budget limits reached: ${budgetNotes.join(", ")}`
+                      : ""}
+                    {report.unassessedChecks.length > 0 ? (
+                      <>
+                        . Some assessments were incomplete — see{" "}
+                        <a href="#unassessed-checks" className="underline hover:text-amber-950">
+                          Incomplete or Unassessed Checks
+                        </a>{" "}
+                        for details.
+                      </>
+                    ) : (
+                      ". Some assessments were incomplete."
+                    )}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -503,9 +600,47 @@ export function ReportDashboard({
         </p>
       </section>
 
+      {/* Failed Pages */}
+      {report.failedPages && report.failedPages.length > 0 && (
+        <section className="rounded-xl border border-amber-200 bg-white p-6 shadow-sm">
+          <h3 className="text-base font-bold text-slate-900">
+            Failed Pages ({report.failedPages.length})
+          </h3>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <th className="py-2 pr-4">URL</th>
+                  <th className="py-2 pr-4">Status</th>
+                  <th className="py-2 pr-4">Classification</th>
+                  <th className="py-2">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {report.failedPages.map((fp, idx) => (
+                  <tr key={`${fp.url}-${idx}`}>
+                    <td className="max-w-xs truncate py-2.5 pr-4 font-mono text-xs text-slate-800">
+                      {fp.url}
+                    </td>
+                    <td className="py-2.5 pr-4 font-mono text-xs">{fp.statusCode ?? "—"}</td>
+                    <td className="py-2.5 pr-4 font-mono text-xs text-amber-800">
+                      {fp.classification}
+                    </td>
+                    <td className="py-2.5 text-xs text-slate-700">{fp.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* Unassessed / Incomplete Checks */}
       {report.unassessedChecks.length > 0 && (
-        <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-5">
+        <section
+          id="unassessed-checks"
+          className="rounded-xl border border-amber-200 bg-amber-50/60 p-5"
+        >
           <h3 className="text-sm font-bold text-amber-950">
             Incomplete or Unassessed Checks ({report.unassessedChecks.length})
           </h3>

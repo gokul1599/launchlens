@@ -80,6 +80,7 @@ describe("Neon Database & Worker Lifecycle Integration", { skip: !hasDb }, () =>
         normalizedUrl: "https://example.org/",
         createdAt: new Date().toISOString(),
         scannerVersion: SCANNER_VERSION,
+        outcome: "COMPLETED_WITH_WARNINGS",
         overallScore: 90,
         summary: {
           totalFindings: 1,
@@ -140,6 +141,33 @@ describe("Neon Database & Worker Lifecycle Integration", { skip: !hasDb }, () =>
       assert.equal(retrieved?.overallScore, 90);
       assert.equal(retrieved?.findings.length, 1);
       assert.equal(retrieved?.pages.length, 1);
+      // Explicit persisted _outcome must take precedence over deriveLegacyScanOutcome()
+      assert.equal(retrieved?.outcome, "COMPLETED_WITH_WARNINGS");
+
+      // Legacy fallback without _outcome and with clean coverage fields -> COMPLETED
+      await getPool().query(
+        "UPDATE scan_reports SET scan_metadata = scan_metadata - '_outcome' WHERE scan_job_id = $1",
+        [created.jobId],
+      );
+      const legacyCleanRetrieved = await getFullScanReportByJobId(created.jobId);
+      assert.equal(legacyCleanRetrieved?.outcome, "COMPLETED");
+
+      // Legacy fallback without _outcome and with Lighthouse omitted in unassessed_checks -> COMPLETED_WITH_WARNINGS
+      await getPool().query(
+        "UPDATE scan_reports SET unassessed_checks = $1::jsonb WHERE scan_job_id = $2",
+        [
+          JSON.stringify([
+            {
+              category: "performance",
+              checkName: "Lighthouse laboratory audit",
+              reason: "Performance audit was skipped by scan configuration.",
+            },
+          ]),
+          created.jobId,
+        ],
+      );
+      const legacyLighthouseRetrieved = await getFullScanReportByJobId(created.jobId);
+      assert.equal(legacyLighthouseRetrieved?.outcome, "COMPLETED_WITH_WARNINGS");
     } finally {
       await deleteScanById(created.jobId);
     }

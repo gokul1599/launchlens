@@ -1,6 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
-import type { ScanConfig, ScanJobStatus, ScanReport } from "@launchlens/shared";
+import {
+  deriveLegacyScanOutcome,
+  type FailedPage,
+  type ScanConfig,
+  type ScanJobStatus,
+  type ScanOutcome,
+  type ScanReport,
+} from "@launchlens/shared";
 import { getDb } from "./client.js";
 import {
   mapDbToFinding,
@@ -229,6 +236,17 @@ export async function saveCompletedScanReport(
       return existingReport.id;
     }
 
+    const persistedMetadata: ScanReport["metadata"] & {
+      _outcome?: ScanOutcome;
+      _failedPages?: FailedPage[];
+    } = {
+      ...report.metadata,
+      ...(report.outcome ? { _outcome: report.outcome } : {}),
+      ...(report.failedPages && report.failedPages.length > 0
+        ? { _failedPages: report.failedPages }
+        : {}),
+    };
+
     const [insertedReport] = await tx
       .insert(scanReports)
       .values({
@@ -237,7 +255,7 @@ export async function saveCompletedScanReport(
         summary: report.summary,
         categoryScores: report.categoryScores,
         unassessedChecks: report.unassessedChecks,
-        scanMetadata: report.metadata,
+        scanMetadata: persistedMetadata,
         scannerVersion: report.scannerVersion,
       })
       .returning({ id: scanReports.id });
@@ -413,12 +431,28 @@ export async function getFullScanReportByJobId(jobId: string): Promise<ScanRepor
     .from(scanFindings)
     .where(eq(scanFindings.reportId, reportRow.id));
 
+  const rawMeta = reportRow.scanMetadata as ScanReport["metadata"] & {
+    _outcome?: ScanOutcome;
+    _failedPages?: FailedPage[];
+  };
+  const { _outcome, _failedPages, ...cleanMetadata } = rawMeta;
+  const derivedOutcome =
+    _outcome ??
+    deriveLegacyScanOutcome({
+      pagesFailed: reportRow.summary.pagesFailed ?? _failedPages?.length ?? 0,
+      pagesSkipped: reportRow.summary.pagesSkipped ?? 0,
+      auditFailures: reportRow.summary.auditFailures ?? 0,
+      unassessedChecks: reportRow.unassessedChecks,
+      requestBudget: cleanMetadata.requestBudget,
+    });
+
   return {
     id: reportRow.id,
     targetUrl: job.targetUrl,
     normalizedUrl: job.normalizedUrl,
     createdAt: reportRow.createdAt.toISOString(),
     scannerVersion: reportRow.scannerVersion,
+    outcome: derivedOutcome,
     overallScore: reportRow.overallScore,
     summary: reportRow.summary,
     categoryScores: reportRow.categoryScores,
@@ -429,9 +463,10 @@ export async function getFullScanReportByJobId(jobId: string): Promise<ScanRepor
       loadTimeMs: p.loadTimeMs,
       performanceMetrics: p.performanceMetrics,
     })),
+    ...(_failedPages && _failedPages.length > 0 ? { failedPages: _failedPages } : {}),
     findings: findingsRows.map(mapDbToFinding),
     unassessedChecks: reportRow.unassessedChecks,
-    metadata: reportRow.scanMetadata,
+    metadata: cleanMetadata,
   };
 }
 
