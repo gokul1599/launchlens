@@ -16,7 +16,9 @@ import {
   ExternalLink,
   FileCode2,
   Info,
+  Loader2,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 
 const SEVERITY_BADGE: Record<Severity, string> = {
@@ -36,15 +38,41 @@ const CATEGORY_LABELS: Record<Category, string> = {
   security: "Security",
 };
 
+interface ExecutivePriorityView {
+  title: string;
+  category: Category;
+  priority: "critical" | "high" | "medium" | "low";
+  relatedRuleIds: string[];
+  impact: string;
+  recommendedSteps: string[];
+  estimatedEffort: "low" | "medium" | "high";
+}
+
+interface ExecutiveSummaryPayload {
+  aiUsed: boolean;
+  source: "ai" | "deterministic_fallback";
+  cached?: boolean;
+  reason?: string;
+  summary: {
+    summary: string;
+    overallAssessment: string;
+    topPriorities: ExecutivePriorityView[];
+    improvementRoadmap: string[];
+    caveats: string[];
+  };
+}
+
 interface ReportDashboardProps {
   report: ScanReport;
   exportBaseUrl?: string;
+  explainUrl?: string;
   isSample?: boolean;
 }
 
 export function ReportDashboard({
   report,
   exportBaseUrl,
+  explainUrl,
   isSample = false,
 }: ReportDashboardProps) {
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
@@ -55,6 +83,30 @@ export function ReportDashboard({
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(
     report.findings[0]?.id ?? null,
   );
+  const [aiResult, setAiResult] = useState<ExecutiveSummaryPayload | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  async function handleGenerateAiSummary() {
+    if (!explainUrl) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await fetch(explainUrl, { method: "POST" });
+      const body = (await res.json().catch(() => ({}))) as Partial<ExecutiveSummaryPayload> & {
+        error?: string;
+      };
+      if (!res.ok || !body.summary) {
+        setAiError(body.error ?? "Unable to generate executive summary right now.");
+        return;
+      }
+      setAiResult(body as ExecutiveSummaryPayload);
+    } catch {
+      setAiError("Network error while requesting executive summary.");
+    } finally {
+      setAiLoading(false);
+    }
+  }
 
   async function handleExport(fmt: "json" | "html" | "pdf") {
     if (!exportBaseUrl) return;
@@ -315,6 +367,147 @@ export function ReportDashboard({
           </div>
         )}
       </section>
+
+      {/* AI Website Intelligence (Optional, On-Demand) */}
+      {explainUrl && (
+        <section
+          aria-label="AI Website Intelligence"
+          className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+        >
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <h3 className="inline-flex items-center gap-2 text-base font-bold text-slate-900">
+                <Sparkles className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                AI Website Intelligence
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Optional executive summary and prioritized developer action plan. Deterministic
+                scores, severities, and findings below remain authoritative.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleGenerateAiSummary()}
+              disabled={aiLoading}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+            >
+              {aiLoading ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Generating…
+                </>
+              ) : aiResult ? (
+                "Regenerate Summary"
+              ) : (
+                "Generate AI Executive Summary"
+              )}
+            </button>
+          </div>
+
+          {aiError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-800"
+            >
+              {aiError}
+            </div>
+          )}
+
+          {aiResult && (
+            <div className="mt-5 space-y-4 border-t border-slate-100 pt-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {aiResult.aiUsed ? (
+                  <span className="rounded-full bg-teal-50 px-2.5 py-0.5 font-semibold text-teal-800 ring-1 ring-teal-200">
+                    AI-generated (Groq)
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700 ring-1 ring-slate-200">
+                    Deterministic fallback
+                  </span>
+                )}
+                {aiResult.cached && (
+                  <span className="rounded-full bg-sky-50 px-2.5 py-0.5 font-medium text-sky-800 ring-1 ring-sky-200">
+                    Cached
+                  </span>
+                )}
+                {!aiResult.aiUsed && aiResult.reason && (
+                  <span className="text-slate-500">
+                    AI unavailable ({aiResult.reason}); generated from verified report rules.
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5 text-sm text-slate-800">
+                <p className="font-medium">{aiResult.summary.summary}</p>
+                <p className="text-slate-600">{aiResult.summary.overallAssessment}</p>
+              </div>
+
+              {aiResult.summary.topPriorities.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Top Priorities
+                  </h4>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {aiResult.summary.topPriorities.map((p, idx) => (
+                      <div
+                        key={`${p.title}-${idx}`}
+                        className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${SEVERITY_BADGE[p.priority]}`}
+                          >
+                            {p.priority}
+                          </span>
+                          <span className="font-semibold text-slate-600">
+                            {CATEGORY_LABELS[p.category]}
+                          </span>
+                          <span className="ml-auto rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+                            Effort: {p.estimatedEffort}
+                          </span>
+                        </div>
+                        <p className="mt-2 font-semibold text-slate-900">{p.title}</p>
+                        <p className="mt-1 text-slate-600">{p.impact}</p>
+                        <ul className="mt-2 list-disc space-y-0.5 pl-4 text-slate-700">
+                          {p.recommendedSteps.map((step, sIdx) => (
+                            <li key={sIdx}>{step}</li>
+                          ))}
+                        </ul>
+                        <div className="mt-2 flex flex-wrap gap-1 font-mono text-[10px] text-slate-500">
+                          {p.relatedRuleIds.map((r) => (
+                            <span key={r} className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                              {r}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {aiResult.summary.improvementRoadmap.length > 0 && (
+                <div>
+                  <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Improvement Roadmap
+                  </h4>
+                  <ol className="list-decimal space-y-1 pl-5 text-xs text-slate-700">
+                    {aiResult.summary.improvementRoadmap.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {aiResult.summary.caveats.length > 0 && (
+                <p className="text-[11px] text-slate-500">
+                  {aiResult.summary.caveats.join(" · ")}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Category Scores */}
       <section aria-label="Category scores" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

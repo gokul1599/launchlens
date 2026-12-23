@@ -338,6 +338,7 @@ export default function ScanResultPage({
           <ReportDashboard
             report={report}
             exportBaseUrl={`/api/scans/${encodeURIComponent(jobId)}/export?token=${encodeURIComponent(token)}`}
+            explainUrl={`/api/scans/${encodeURIComponent(jobId)}/explain?token=${encodeURIComponent(token)}`}
           />
         ) : null}
       </main>
