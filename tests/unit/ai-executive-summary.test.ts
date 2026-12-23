@@ -154,7 +154,7 @@ describe("Groq AI Intelligence 1.0 — Executive Summary Adapter", () => {
         temperature?: number;
         messages?: Array<{ content: string }>;
       };
-      assert.equal(body.max_tokens, 700);
+      assert.equal(body.max_tokens, 1200);
       assert.equal(body.temperature, 0.2);
       capturedPrompt = body.messages?.[0]?.content ?? "";
       return new Response(validGroqBody(), { status: 200 });

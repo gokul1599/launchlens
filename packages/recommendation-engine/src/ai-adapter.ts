@@ -298,7 +298,7 @@ function buildSafeExecutivePrompt(report: ScanReport, digests: RuleDigest[]): st
     "Do NOT invent findings, scores, or rule IDs. Every relatedRuleIds entry MUST come from findings[].ruleId.",
     "Respond strictly with valid JSON matching:",
     '{"summary":"...","overallAssessment":"...","topPriorities":[{"title":"...","category":"accessibility|seo|security|performance|mobile|links","priority":"critical|high|medium|low","relatedRuleIds":["rule-id"],"impact":"...","recommendedSteps":["..."],"estimatedEffort":"low|medium|high"}],"improvementRoadmap":["..."],"caveats":["..."]}',
-    "Limit topPriorities to at most 3 items.",
+    "Limit topPriorities to at most 3 items. Keep every field concise and include all required keys.",
     `DATA: ${JSON.stringify(compactData)}`,
   ].join("\n");
 }
@@ -425,7 +425,7 @@ export async function generateExecutiveSummaryWithOptionalAi(
     model: sanitizeModelName(config.model),
     prompt,
     timeoutMs: clampTimeout(config.timeoutMs),
-    maxTokens: 700,
+    maxTokens: 1200,
   });
 
   if (!response.ok) {
