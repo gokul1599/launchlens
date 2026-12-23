@@ -319,6 +319,19 @@ export async function saveCompletedScanReport(
             verificationSteps: f.verificationSteps,
             manualReviewRequired: f.manualReviewRequired,
             selector: f.selector,
+            ...(f.fingerprint !== undefined ? { fingerprint: f.fingerprint } : {}),
+            ...(f.affectedUrls !== undefined ? { affectedUrls: f.affectedUrls } : {}),
+            ...(f.affectedPageCount !== undefined
+              ? { affectedPageCount: f.affectedPageCount }
+              : {}),
+            ...(f.occurrenceCount !== undefined ? { occurrenceCount: f.occurrenceCount } : {}),
+            ...(f.scope !== undefined ? { scope: f.scope } : {}),
+            ...(f.thirdPartyOrigin !== undefined
+              ? { thirdPartyOrigin: f.thirdPartyOrigin }
+              : {}),
+            ...(f.duplicatePenaltySuppressed !== undefined
+              ? { duplicatePenaltySuppressed: f.duplicatePenaltySuppressed }
+              : {}),
           },
           confidence: f.confidence,
           manualReviewRequired: f.manualReviewRequired,

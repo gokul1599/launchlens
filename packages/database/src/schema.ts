@@ -9,15 +9,33 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type {
-  CategoryScore,
-  Finding,
-  PerformanceMetrics,
-  ScanConfig,
-  ScanJobStatus,
-  ScanReport,
-  UnassessedCheck,
+import {
+  FindingScopeSchema,
+  type CategoryScore,
+  type Finding,
+  type PerformanceMetrics,
+  type ScanConfig,
+  type ScanJobStatus,
+  type ScanReport,
+  type UnassessedCheck,
 } from "@launchlens/shared";
+
+export interface DbFindingRecommendation {
+  visitorImpact: string;
+  technicalImpact: string;
+  fixInstructions: string[];
+  codeExample?: string;
+  verificationSteps: string[];
+  manualReviewRequired: boolean;
+  selector?: string;
+  fingerprint?: string;
+  affectedUrls?: string[];
+  affectedPageCount?: number;
+  occurrenceCount?: number;
+  scope?: Finding["scope"];
+  thirdPartyOrigin?: string;
+  duplicatePenaltySuppressed?: boolean;
+}
 
 export const scanJobs = pgTable(
   "scan_jobs",
@@ -84,15 +102,7 @@ export const scanFindings = pgTable("scan_findings", {
   affectedUrl: text("affected_url").notNull(),
   evidence: text("evidence").notNull(),
   recommendation: jsonb("recommendation")
-    .$type<{
-      visitorImpact: string;
-      technicalImpact: string;
-      fixInstructions: string[];
-      codeExample?: string;
-      verificationSteps: string[];
-      manualReviewRequired: boolean;
-      selector?: string;
-    }>()
+    .$type<DbFindingRecommendation>()
     .notNull(),
   confidence: text("confidence").notNull(),
   manualReviewRequired: boolean("manual_review_required").notNull().default(false),
@@ -123,6 +133,13 @@ export type DbFindingRow = typeof scanFindings.$inferSelect;
 export type DbJobRow = typeof scanJobs.$inferSelect;
 
 export function mapDbToFinding(row: DbFindingRow): Finding {
+  const rec = row.recommendation;
+  const parsedScope = FindingScopeSchema.safeParse(rec.scope);
+  const validAffectedUrls =
+    Array.isArray(rec.affectedUrls) && rec.affectedUrls.every((u) => typeof u === "string")
+      ? rec.affectedUrls
+      : undefined;
+
   return {
     id: row.id,
     ruleId: row.ruleId,
@@ -132,13 +149,28 @@ export function mapDbToFinding(row: DbFindingRow): Finding {
     explanation: row.description,
     affectedUrl: row.affectedUrl,
     evidence: row.evidence,
-    visitorImpact: row.recommendation.visitorImpact,
-    technicalImpact: row.recommendation.technicalImpact,
-    fixInstructions: row.recommendation.fixInstructions,
-    codeExample: row.recommendation.codeExample,
-    verificationSteps: row.recommendation.verificationSteps,
+    visitorImpact: rec.visitorImpact,
+    technicalImpact: rec.technicalImpact,
+    fixInstructions: rec.fixInstructions,
+    codeExample: rec.codeExample,
+    verificationSteps: rec.verificationSteps,
     confidence: row.confidence as Finding["confidence"],
     manualReviewRequired: row.manualReviewRequired,
-    selector: row.recommendation.selector,
+    selector: rec.selector,
+    ...(typeof rec.fingerprint === "string" ? { fingerprint: rec.fingerprint } : {}),
+    ...(validAffectedUrls ? { affectedUrls: validAffectedUrls } : {}),
+    ...(typeof rec.affectedPageCount === "number" && Number.isFinite(rec.affectedPageCount)
+      ? { affectedPageCount: rec.affectedPageCount }
+      : {}),
+    ...(typeof rec.occurrenceCount === "number" && Number.isFinite(rec.occurrenceCount)
+      ? { occurrenceCount: rec.occurrenceCount }
+      : {}),
+    ...(parsedScope.success ? { scope: parsedScope.data } : {}),
+    ...(typeof rec.thirdPartyOrigin === "string"
+      ? { thirdPartyOrigin: rec.thirdPartyOrigin }
+      : {}),
+    ...(typeof rec.duplicatePenaltySuppressed === "boolean"
+      ? { duplicatePenaltySuppressed: rec.duplicatePenaltySuppressed }
+      : {}),
   };
 }

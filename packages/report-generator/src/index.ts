@@ -41,11 +41,21 @@ export function generateHtmlReport(report: ScanReport): string {
           <span class="badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity.toUpperCase())}</span>
           <span class="cat">${escapeHtml(f.category.toUpperCase())}</span>
           <span class="rule">${escapeHtml(f.ruleId)}</span>
+          ${f.scope === "site_wide" ? `<span class="cat">Site-wide template issue</span>` : ""}
+          ${f.duplicatePenaltySuppressed ? `<span class="cat">Score penalty deduplicated</span>` : ""}
         </div>
         <h3>${escapeHtml(f.title)}</h3>
         <p>${escapeHtml(f.explanation)}</p>
         <dl>
-          <dt>Affected URL</dt><dd>${escapeHtml(f.affectedUrl)}</dd>
+          <dt>${(f.affectedPageCount ?? 1) > 1 ? `Affected URLs (${f.affectedPageCount} pages)` : "Affected URL"}</dt>
+          <dd>${
+            f.affectedUrls && f.affectedUrls.length > 1
+              ? f.affectedUrls.map((u) => escapeHtml(u)).join("<br />")
+              : escapeHtml(f.affectedUrl)
+          }</dd>
+          ${f.occurrenceCount !== undefined ? `<dt>Occurrences</dt><dd>${escapeHtml(String(f.occurrenceCount))}</dd>` : ""}
+          ${f.thirdPartyOrigin ? `<dt>Third-Party Origin</dt><dd>${escapeHtml(f.thirdPartyOrigin)}</dd>` : ""}
+          ${f.fingerprint ? `<dt>Fingerprint</dt><dd><code>${escapeHtml(f.fingerprint)}</code></dd>` : ""}
           <dt>Evidence</dt><dd><code>${escapeHtml(f.evidence)}</code></dd>
           <dt>Visitor Impact</dt><dd>${escapeHtml(f.visitorImpact)}</dd>
           <dt>Technical Impact</dt><dd>${escapeHtml(f.technicalImpact)}</dd>
