@@ -229,7 +229,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   if (!htmlLang) {
     issues.push({
       ruleId: "a11y-html-lang",
-      category: "seo",
+      category: "accessibility",
       severity: "medium",
       affectedUrl: pageUrl,
       evidence: "Root <html> element is missing a lang attribute.",
@@ -289,7 +289,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   if (h1Count === 0 || skippedLevel) {
     issues.push({
       ruleId: "a11y-heading-order",
-      category: "seo",
+      category: "accessibility",
       severity: "medium",
       affectedUrl: pageUrl,
       evidence:

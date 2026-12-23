@@ -469,10 +469,34 @@ export function ReportDashboard({
 
                 <div className="mt-5 space-y-3 border-t border-slate-100 pt-4 text-sm">
                   <div>
-                    <div className="font-semibold text-slate-900">Affected URL</div>
-                    <div className="mt-0.5 break-all font-mono text-xs text-slate-600">
-                      {activeFinding.affectedUrl}
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                      <span>
+                        {(activeFinding.affectedPageCount ?? 1) > 1
+                          ? `Affected URLs (${activeFinding.affectedPageCount} pages)`
+                          : "Affected URL"}
+                      </span>
+                      {activeFinding.scope === "site_wide" && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 ring-1 ring-slate-200">
+                          Site-wide template issue
+                        </span>
+                      )}
+                      {activeFinding.duplicatePenaltySuppressed && (
+                        <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-800 ring-1 ring-sky-200">
+                          Score penalty deduplicated
+                        </span>
+                      )}
                     </div>
+                    {activeFinding.affectedUrls && activeFinding.affectedUrls.length > 1 ? (
+                      <ul className="mt-1 space-y-0.5 break-all font-mono text-xs text-slate-600">
+                        {activeFinding.affectedUrls.map((u) => (
+                          <li key={u}>{u}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="mt-0.5 break-all font-mono text-xs text-slate-600">
+                        {activeFinding.affectedUrl}
+                      </div>
+                    )}
                   </div>
                   {activeFinding.selector && (
                     <div>
@@ -632,6 +656,32 @@ export function ReportDashboard({
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {/* Third-Party Embed Observations */}
+      {report.thirdPartyObservations && report.thirdPartyObservations.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-5">
+          <h3 className="text-sm font-bold text-slate-900">
+            Third-Party Embed Observations ({report.thirdPartyObservations.length})
+          </h3>
+          <p className="mt-1 text-xs text-slate-600">
+            Cross-origin embedded frames are separated from host-controlled accessibility scores.
+          </p>
+          <ul className="mt-2.5 space-y-2 text-xs text-slate-700">
+            {report.thirdPartyObservations.map((obs, idx) => (
+              <li
+                key={`${obs.origin}-${obs.pageUrl}-${idx}`}
+                className="rounded-lg border border-slate-200 bg-white p-3"
+              >
+                <div className="font-mono font-semibold text-slate-900">{obs.origin}</div>
+                <div className="mt-0.5 text-slate-600">{obs.reason}</div>
+                <div className="mt-1 text-slate-700">
+                  <strong>Recommended action:</strong> {obs.recommendation}
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

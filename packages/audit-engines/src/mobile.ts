@@ -49,9 +49,67 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
           }
         }
 
+        const isInteractiveOrFocusable = (el: Element): boolean => {
+          const tag = el.tagName.toLowerCase();
+          if (tag === "button" || tag === "input" || tag === "select" || tag === "textarea") {
+            return true;
+          }
+          if (tag === "a" && el.hasAttribute("href")) return true;
+          const tabIndexAttr = el.getAttribute("tabindex");
+          if (tabIndexAttr !== null) {
+            const parsed = Number.parseInt(tabIndexAttr, 10);
+            if (!Number.isNaN(parsed) && parsed >= 0) return true;
+          }
+          return false;
+        };
+
+        const isVisuallyHiddenOrDecorative = (
+          el: Element,
+          style: CSSStyleDeclaration,
+        ): boolean => {
+          // Never exempt interactive or focusable elements automatically.
+          if (isInteractiveOrFocusable(el)) return false;
+
+          const clip = (style.clip ?? "").replace(/\s+/g, "").toLowerCase();
+          const clipPath = (style.clipPath ?? "").replace(/\s+/g, "").toLowerCase();
+          const hasHiddenClip =
+            clip === "rect(0px,0px,0px,0px)" ||
+            clip === "rect(0,0,0,0)" ||
+            clip === "rect(1px,1px,1px,1px)" ||
+            clipPath.includes("inset(50%)") ||
+            clipPath.includes("inset(100%)");
+
+          const rect = el.getBoundingClientRect();
+          const isTinyBox = rect.width <= 2 && rect.height <= 2;
+          const isHiddenOverflow =
+            style.overflow === "hidden" || style.overflowX === "hidden";
+
+          if (hasHiddenClip && isHiddenOverflow) {
+            return true;
+          }
+
+          if (isTinyBox && isHiddenOverflow) {
+            const hasSrOnlyTraits =
+              style.position === "absolute" ||
+              style.position === "fixed" ||
+              style.whiteSpace === "nowrap" ||
+              style.borderTopWidth === "0px" ||
+              Number.parseFloat(style.marginLeft) < 0 ||
+              Number.parseFloat(style.marginTop) < 0;
+            if (hasSrOnlyTraits) return true;
+
+            if (el.getAttribute("aria-hidden") === "true") {
+              return true;
+            }
+          }
+
+          return false;
+        };
+
         let clippedSel = "";
         for (const el of Array.from(document.querySelectorAll("div, section, nav, main")).slice(0, 60)) {
           const style = window.getComputedStyle(el);
+          if (isVisuallyHiddenOrDecorative(el, style)) continue;
           if (style.overflowX === "hidden" && el.scrollWidth > el.clientWidth + 4 && el.clientWidth > 0) {
             clippedSel = `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""} (scrollWidth=${el.scrollWidth}px > clientWidth=${el.clientWidth}px)`;
             break;

@@ -11,6 +11,7 @@ import {
   SCANNER_VERSION,
   ScanConfigSchema,
   SsrfValidationError,
+  aggregateFindings,
   buildScanHeadline,
   calculateCategoryScores,
   calculateOverallScore,
@@ -19,7 +20,6 @@ import {
   getAbortReason,
   raceWithAbort,
   redactSensitiveText,
-  sortFindingsByPriority,
   throwIfAborted,
   validateSafeTargetUrl,
   type Category,
@@ -27,13 +27,15 @@ import {
   type PageFailureClassification,
   type PageResult,
   type PerformanceMetrics,
+  type RenderCompletenessStatus,
   type RequestBudgetStats,
   type ScanConfig,
   type ScanReport,
+  type ThirdPartyObservation,
   type UnassessedCheck,
 } from "@launchlens/shared";
 import {
-  runAccessibilityAudit,
+  runAccessibilityAuditDetailed,
   runBrokenLinksAudit,
   runMobileAudit,
   runPerformanceAudit,
@@ -61,7 +63,7 @@ export interface ScanExecutionHooks {
     response: NonNullable<Awaited<ReturnType<Page["goto"]>>>,
   ) => Promise<Record<string, string>>;
   getPageContent?: (page: Page) => Promise<string>;
-  runAccessibilityAudit?: typeof runAccessibilityAudit;
+  runAccessibilityAudit?: (page: Page, pageUrl: string) => Promise<RawIssue[]>;
   runMobileAudit?: typeof runMobileAudit;
   runPerformanceAudit?: typeof runPerformanceAudit;
   runBrokenLinksAudit?: typeof runBrokenLinksAudit;
@@ -630,6 +632,135 @@ function classifyRestrictedResponse(
   return null;
 }
 
+export interface DomStabilitySnapshot {
+  title: string;
+  h1Count: number;
+  h1Text: string;
+  canonicalHref: string;
+  descriptionContent: string;
+  textLength: number;
+  textDigest: number;
+  elementCount: number;
+}
+
+export interface DomStabilityOptions {
+  intervalMs?: number;
+  maxDurationMs?: number;
+  requiredConsecutiveStable?: number;
+}
+
+export interface DomStabilityResult {
+  stable: boolean;
+  mutated: boolean;
+  observations: number;
+  snapshot: DomStabilitySnapshot;
+}
+
+function serializeDomSnapshot(s: DomStabilitySnapshot): string {
+  return [
+    s.title,
+    String(s.h1Count),
+    s.h1Text,
+    s.canonicalHref,
+    s.descriptionContent,
+    String(s.textLength),
+    String(s.textDigest),
+    String(s.elementCount),
+  ].join("\n");
+}
+
+async function takeDomStabilitySnapshot(page: Page): Promise<DomStabilitySnapshot> {
+  return page.evaluate(() => {
+    const h1Els = Array.from(document.querySelectorAll("h1"));
+    const h1Text = h1Els
+      .map((el) => (el.textContent ?? "").trim())
+      .join(" | ")
+      .slice(0, 512);
+    const canonicalHref = (
+      document.querySelector('link[rel="canonical"]')?.getAttribute("href") ?? ""
+    ).trim();
+    const descriptionContent = (
+      document.querySelector('meta[name="description"]')?.getAttribute("content") ?? ""
+    )
+      .trim()
+      .slice(0, 512);
+    const bodyText = (document.body?.innerText ?? "").trim();
+    // Bounded FNV-1a 32-bit digest over up to 16 KB of visible body text so
+    // same-length content mutations (e.g. "Price: $10" -> "Price: $20") are caught.
+    const sample = bodyText.slice(0, 16_384);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < sample.length; i++) {
+      hash ^= sample.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+
+    return {
+      title: (document.title ?? "").trim(),
+      h1Count: h1Els.length,
+      h1Text,
+      canonicalHref,
+      descriptionContent,
+      textLength: bodyText.length,
+      textDigest: hash >>> 0,
+      elementCount: document.body?.querySelectorAll("*").length ?? 0,
+    };
+  });
+}
+
+/**
+ * Performs a bounded, cancellation-aware DOM stability check across consecutive
+ * intervals using an audit-relevant fingerprint (title, h1 count, canonical,
+ * meta description, body text length, and element count).
+ */
+export async function observeDomStability(
+  page: Page,
+  signal?: AbortSignal,
+  options?: DomStabilityOptions,
+): Promise<DomStabilityResult> {
+  const intervalMs = options?.intervalMs ?? 150;
+  const maxDurationMs = options?.maxDurationMs ?? 600;
+  const requiredConsecutiveStable = Math.max(2, options?.requiredConsecutiveStable ?? 2);
+  const startedAt = Date.now();
+
+  let previous = await takeDomStabilitySnapshot(page);
+  let previousKey = serializeDomSnapshot(previous);
+  let observations = 1;
+  let consecutiveStable = 1;
+  let mutated = false;
+
+  while (Date.now() - startedAt < maxDurationMs) {
+    throwIfAborted(signal, "Scan cancelled.");
+    const remainingMs = maxDurationMs - (Date.now() - startedAt);
+    if (remainingMs < intervalMs) break;
+
+    await raceWithAbort(
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, intervalMs);
+      }),
+      signal,
+    );
+    throwIfAborted(signal, "Scan cancelled.");
+
+    const current = await takeDomStabilitySnapshot(page);
+    observations += 1;
+    const currentKey = serializeDomSnapshot(current);
+
+    if (currentKey === previousKey) {
+      consecutiveStable += 1;
+      if (consecutiveStable >= requiredConsecutiveStable) {
+        return { stable: true, mutated, observations, snapshot: current };
+      }
+    } else {
+      mutated = true;
+      consecutiveStable = 1;
+      previous = current;
+      previousKey = currentKey;
+    }
+  }
+
+  return { stable: false, mutated, observations, snapshot: previous };
+}
+
 function isHtmlContentType(contentType: string | undefined): boolean {
   if (!contentType) return true;
   const lower = contentType.toLowerCase();
@@ -783,7 +914,12 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
   const getResponseHeadersImpl =
     hooks?.getResponseHeaders ?? ((res) => res.allHeaders());
   const getPageContentImpl = hooks?.getPageContent ?? ((p: Page) => p.content());
-  const a11yAuditImpl = hooks?.runAccessibilityAudit ?? runAccessibilityAudit;
+  const a11yAuditDetailedImpl = hooks?.runAccessibilityAudit
+    ? async (p: Page, u: string) => ({
+        issues: await hooks.runAccessibilityAudit!(p, u),
+        thirdPartyObservations: [] as ThirdPartyObservation[],
+      })
+    : runAccessibilityAuditDetailed;
   const mobileAuditImpl = hooks?.runMobileAudit ?? runMobileAudit;
   const perfAuditImpl = hooks?.runPerformanceAudit ?? runPerformanceAudit;
   const brokenLinksAuditImpl = hooks?.runBrokenLinksAudit ?? runBrokenLinksAudit;
@@ -806,6 +942,7 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
   throwIfAborted(options.signal, "Scan cancelled.");
 
   const rawIssues: RawIssue[] = [];
+  const thirdPartyObservationsMap = new Map<string, ThirdPartyObservation>();
   const pages: PageResult[] = [];
   const unassessedChecks: UnassessedCheck[] = [
     {
@@ -945,6 +1082,7 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
       }
 
       const navStart = Date.now();
+      const exhaustedSubresourcesBeforePage = routeHandler.getStats().exhaustedSubresources;
       let statusCode: number | null = null;
       let responseHeaders: Record<string, string> = {};
       let html = "";
@@ -1164,6 +1302,63 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
           }
         }
 
+        // Assess render completeness using bounded multi-snapshot DOM stability
+        // observation rather than inferring stability or hydration from a single snapshot.
+        const subresourcesExhaustedOnPage =
+          routeHandler.getStats().exhaustedSubresources - exhaustedSubresourcesBeforePage;
+        let renderCompleteness: RenderCompletenessStatus = "INSUFFICIENT_EVIDENCE";
+        if (contentExtracted) {
+          let stability: DomStabilityResult | null = null;
+          try {
+            stability = await observeDomStability(page, options.signal, {
+              intervalMs: 150,
+              maxDurationMs: 600,
+              requiredConsecutiveStable: 2,
+            });
+            if (stability.mutated) {
+              try {
+                html = await getPageContentImpl(page);
+              } catch {
+                if (options.signal?.aborted) {
+                  throw getAbortReason(options.signal);
+                }
+                // Keep the earlier extracted HTML if re-reading fails unexpectedly.
+              }
+            }
+          } catch {
+            if (options.signal?.aborted) {
+              throw getAbortReason(options.signal);
+            }
+            stability = null;
+          }
+
+          const domTitleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          const hasDomTitle = Boolean(domTitleMatch?.[1]?.trim());
+          const hasDomH1 = /<h1[\s>]/i.test(html);
+          const bodyTextLen = html
+            .replace(/<script[\s\S]*?<\/script>/gi, "")
+            .replace(/<style[\s\S]*?<\/style>/gi, "")
+            .replace(/<[^>]+>/g, "")
+            .trim().length;
+
+          if (subresourcesExhaustedOnPage > 0 && (!hasDomTitle || !hasDomH1 || bodyTextLen === 0)) {
+            renderCompleteness = "RENDER_INCOMPLETE";
+          } else if (stability?.stable) {
+            renderCompleteness = "DOM_STABLE";
+          } else {
+            renderCompleteness = "DOCUMENT_READY";
+          }
+        }
+
+        const suppressIncompleteMissingElementRules = renderCompleteness === "RENDER_INCOMPLETE";
+        if (suppressIncompleteMissingElementRules) {
+          unassessedChecks.push({
+            category: "seo",
+            checkName: "Incomplete render missing-element checks",
+            reason: `${stripUrlQueryAndHash(finalUrl)}: ${subresourcesExhaustedOnPage} subresource request(s) were exhausted on this page and core DOM markers were incomplete; missing-title, canonical, Open Graph, and missing-H1 assertions were marked unassessed to prevent false positives.`,
+          });
+        }
+
         // Record successfully navigated page before running individual audits so an
         // extraction or audit failure never discards the page or increments pagesFailed.
         const pageEntry: PageResult = {
@@ -1172,6 +1367,7 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
           statusCode,
           performanceMetrics: null,
           loadTimeMs,
+          renderCompleteness,
         };
         pages.push(pageEntry);
 
@@ -1182,7 +1378,25 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
           try {
             const seoResult = runSeoAudit(html, finalUrl);
             pageEntry.title = seoResult.title;
-            rawIssues.push(...seoResult.issues);
+            const filteredSeoIssues = suppressIncompleteMissingElementRules
+              ? seoResult.issues.filter((issue) => {
+                  if (
+                    issue.ruleId === "seo-missing-title" ||
+                    issue.ruleId === "seo-missing-canonical" ||
+                    issue.ruleId === "seo-missing-opengraph"
+                  ) {
+                    return false;
+                  }
+                  if (
+                    issue.ruleId === "a11y-heading-order" &&
+                    /No <h1> heading found/i.test(issue.evidence)
+                  ) {
+                    return false;
+                  }
+                  return true;
+                })
+              : seoResult.issues;
+            rawIssues.push(...filteredSeoIssues);
             for (const link of seoResult.internalLinks) {
               const normalizedLink = normalizeIdentityUrl(link);
               if (!visited.has(normalizedLink) && !queued.has(normalizedLink)) {
@@ -1231,12 +1445,21 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
           }
         }
 
-        // 3. Accessibility audit (axe-core)
+        // 3. Accessibility audit (axe-core, excludes cross-origin third-party iframe internals)
         try {
           throwIfAborted(options.signal, "Scan cancelled.");
-          const a11yIssues = await a11yAuditImpl(page, finalUrl);
+          const a11yOut = await a11yAuditDetailedImpl(page, finalUrl);
           throwIfAborted(options.signal, "Scan cancelled.");
-          rawIssues.push(...a11yIssues);
+          const filteredA11yIssues = suppressIncompleteMissingElementRules
+            ? a11yOut.issues.filter((issue) => issue.ruleId !== "a11y-document-title")
+            : a11yOut.issues;
+          rawIssues.push(...filteredA11yIssues);
+          for (const obs of a11yOut.thirdPartyObservations) {
+            const key = `${obs.origin}::${obs.pageUrl}`;
+            if (!thirdPartyObservationsMap.has(key)) {
+              thirdPartyObservationsMap.set(key, obs);
+            }
+          }
         } catch (err) {
           if (options.signal?.aborted) {
             throw getAbortReason(options.signal);
@@ -1395,16 +1618,10 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
     });
   }
 
-  // Normalize & deduplicate findings
-  const deduped = new Map<string, ReturnType<typeof normalizeIssueToFinding>>();
-  for (const raw of rawIssues) {
-    const key = `${raw.ruleId}::${raw.affectedUrl}::${raw.selector ?? ""}`;
-    if (!deduped.has(key)) {
-      deduped.set(key, normalizeIssueToFinding(raw));
-    }
-  }
-
-  const sortedFindings = sortFindingsByPriority(Array.from(deduped.values()));
+  // Normalize, fingerprint, and aggregate site-wide vs page-specific findings
+  const normalizedFindings = rawIssues.map((raw) => normalizeIssueToFinding(raw));
+  const sortedFindings = aggregateFindings(normalizedFindings);
+  const thirdPartyObservations = Array.from(thirdPartyObservationsMap.values());
   const MAX_FINDINGS = 200;
   const findings = sortedFindings.slice(0, MAX_FINDINGS);
   if (sortedFindings.length > MAX_FINDINGS) {
@@ -1469,6 +1686,7 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
     pages,
     failedPages: failedPages.length > 0 ? failedPages : undefined,
     findings,
+    ...(thirdPartyObservations.length > 0 ? { thirdPartyObservations } : {}),
     unassessedChecks,
     metadata: {
       durationMs: Date.now() - startedAt,

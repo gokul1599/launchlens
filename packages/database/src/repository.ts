@@ -3,10 +3,12 @@ import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import {
   deriveLegacyScanOutcome,
   type FailedPage,
+  type RenderCompletenessStatus,
   type ScanConfig,
   type ScanJobStatus,
   type ScanOutcome,
   type ScanReport,
+  type ThirdPartyObservation,
 } from "@launchlens/shared";
 import { getDb } from "./client.js";
 import {
@@ -236,14 +238,29 @@ export async function saveCompletedScanReport(
       return existingReport.id;
     }
 
+    const pageRenderCompleteness: Record<string, RenderCompletenessStatus> = {};
+    for (const p of report.pages) {
+      if (p.renderCompleteness) {
+        pageRenderCompleteness[p.url] = p.renderCompleteness;
+      }
+    }
+
     const persistedMetadata: ScanReport["metadata"] & {
       _outcome?: ScanOutcome;
       _failedPages?: FailedPage[];
+      _thirdPartyObservations?: ThirdPartyObservation[];
+      _pageRenderCompleteness?: Record<string, RenderCompletenessStatus>;
     } = {
       ...report.metadata,
       ...(report.outcome ? { _outcome: report.outcome } : {}),
       ...(report.failedPages && report.failedPages.length > 0
         ? { _failedPages: report.failedPages }
+        : {}),
+      ...(report.thirdPartyObservations && report.thirdPartyObservations.length > 0
+        ? { _thirdPartyObservations: report.thirdPartyObservations }
+        : {}),
+      ...(Object.keys(pageRenderCompleteness).length > 0
+        ? { _pageRenderCompleteness: pageRenderCompleteness }
         : {}),
     };
 
@@ -434,8 +451,16 @@ export async function getFullScanReportByJobId(jobId: string): Promise<ScanRepor
   const rawMeta = reportRow.scanMetadata as ScanReport["metadata"] & {
     _outcome?: ScanOutcome;
     _failedPages?: FailedPage[];
+    _thirdPartyObservations?: ThirdPartyObservation[];
+    _pageRenderCompleteness?: Record<string, RenderCompletenessStatus>;
   };
-  const { _outcome, _failedPages, ...cleanMetadata } = rawMeta;
+  const {
+    _outcome,
+    _failedPages,
+    _thirdPartyObservations,
+    _pageRenderCompleteness,
+    ...cleanMetadata
+  } = rawMeta;
   const derivedOutcome =
     _outcome ??
     deriveLegacyScanOutcome({
@@ -462,8 +487,14 @@ export async function getFullScanReportByJobId(jobId: string): Promise<ScanRepor
       statusCode: p.statusCode,
       loadTimeMs: p.loadTimeMs,
       performanceMetrics: p.performanceMetrics,
+      ...(_pageRenderCompleteness?.[p.pageUrl]
+        ? { renderCompleteness: _pageRenderCompleteness[p.pageUrl] }
+        : {}),
     })),
     ...(_failedPages && _failedPages.length > 0 ? { failedPages: _failedPages } : {}),
+    ...(_thirdPartyObservations && _thirdPartyObservations.length > 0
+      ? { thirdPartyObservations: _thirdPartyObservations }
+      : {}),
     findings: findingsRows.map(mapDbToFinding),
     unassessedChecks: reportRow.unassessedChecks,
     metadata: cleanMetadata,

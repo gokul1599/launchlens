@@ -26,6 +26,26 @@ export const ScanJobStatusSchema = z.enum([
 ]);
 export type ScanJobStatus = z.infer<typeof ScanJobStatusSchema>;
 
+export const RenderCompletenessStatusSchema = z.enum([
+  "DOCUMENT_READY",
+  "DOM_STABLE",
+  "HYDRATION_CONFIRMED",
+  "RENDER_INCOMPLETE",
+  "INSUFFICIENT_EVIDENCE",
+]);
+export type RenderCompletenessStatus = z.infer<typeof RenderCompletenessStatusSchema>;
+
+export const ThirdPartyObservationSchema = z.object({
+  origin: z.string(),
+  pageUrl: z.string(),
+  reason: z.string(),
+  recommendation: z.string(),
+});
+export type ThirdPartyObservation = z.infer<typeof ThirdPartyObservationSchema>;
+
+export const FindingScopeSchema = z.enum(["site_wide", "page_specific"]);
+export type FindingScope = z.infer<typeof FindingScopeSchema>;
+
 export const FindingSchema = z.object({
   id: z.string(),
   ruleId: z.string(),
@@ -43,6 +63,13 @@ export const FindingSchema = z.object({
   confidence: ConfidenceSchema,
   manualReviewRequired: z.boolean(),
   selector: z.string().optional(),
+  fingerprint: z.string().optional(),
+  affectedUrls: z.array(z.string()).optional(),
+  affectedPageCount: z.number().optional(),
+  occurrenceCount: z.number().optional(),
+  scope: FindingScopeSchema.optional(),
+  thirdPartyOrigin: z.string().optional(),
+  duplicatePenaltySuppressed: z.boolean().optional(),
 });
 export type Finding = z.infer<typeof FindingSchema>;
 
@@ -71,6 +98,7 @@ export const PageResultSchema = z.object({
   statusCode: z.number().nullable(),
   performanceMetrics: PerformanceMetricsSchema.nullable(),
   loadTimeMs: z.number().nullable(),
+  renderCompleteness: RenderCompletenessStatusSchema.optional(),
 });
 export type PageResult = z.infer<typeof PageResultSchema>;
 
@@ -187,6 +215,7 @@ export const ScanReportSchema = z.object({
   pages: z.array(PageResultSchema),
   failedPages: z.array(FailedPageSchema).optional(),
   findings: z.array(FindingSchema),
+  thirdPartyObservations: z.array(ThirdPartyObservationSchema).optional(),
   unassessedChecks: z.array(UnassessedCheckSchema),
   metadata: z.object({
     durationMs: z.number(),

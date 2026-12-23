@@ -104,6 +104,15 @@ describe("Neon Database & Worker Lifecycle Integration", { skip: !hasDb }, () =>
             statusCode: 200,
             loadTimeMs: 210,
             performanceMetrics: null,
+            renderCompleteness: "DOM_STABLE",
+          },
+        ],
+        thirdPartyObservations: [
+          {
+            origin: "https://www.youtube.com",
+            pageUrl: "https://example.org/",
+            reason: "Cross-origin iframe excluded from host accessibility score.",
+            recommendation: "Ensure iframe has a descriptive title attribute.",
           },
         ],
         findings: [
@@ -141,6 +150,14 @@ describe("Neon Database & Worker Lifecycle Integration", { skip: !hasDb }, () =>
       assert.equal(retrieved?.overallScore, 90);
       assert.equal(retrieved?.findings.length, 1);
       assert.equal(retrieved?.pages.length, 1);
+      assert.equal(retrieved?.pages[0]?.renderCompleteness, "DOM_STABLE");
+      assert.equal(retrieved?.thirdPartyObservations?.length, 1);
+      assert.equal(retrieved?.thirdPartyObservations?.[0]?.origin, "https://www.youtube.com");
+      const metaKeys = Object.keys(retrieved?.metadata ?? {});
+      assert.equal(metaKeys.includes("_outcome"), false);
+      assert.equal(metaKeys.includes("_failedPages"), false);
+      assert.equal(metaKeys.includes("_thirdPartyObservations"), false);
+      assert.equal(metaKeys.includes("_pageRenderCompleteness"), false);
       // Explicit persisted _outcome must take precedence over deriveLegacyScanOutcome()
       assert.equal(retrieved?.outcome, "COMPLETED_WITH_WARNINGS");
 
