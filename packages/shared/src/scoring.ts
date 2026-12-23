@@ -7,6 +7,10 @@ import type {
   Severity,
 } from "./types.js";
 
+export const SCORING_VERSION = "2.2.0";
+
+export const ACCESSIBILITY_EXP_SCALE = 80;
+
 export const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 5,
   high: 4,
@@ -235,11 +239,20 @@ export function aggregateFindings(
   const byFingerprint = new Map<string, Finding>();
   const urlSets = new Map<string, Set<string>>();
   const seoMissingTitleUrls = new Set<string>();
+  const a11yImageAltElementKeys = new Set<string>();
 
   for (const f of findings) {
+    const urls = f.affectedUrls && f.affectedUrls.length > 0 ? f.affectedUrls : [f.affectedUrl];
     if (f.ruleId === "seo-missing-title") {
-      const urls = f.affectedUrls && f.affectedUrls.length > 0 ? f.affectedUrls : [f.affectedUrl];
-      for (const u of urls) seoMissingTitleUrls.add(u);
+      for (const u of urls) seoMissingTitleUrls.add(normalizeUrlForFingerprint(u));
+    }
+    if (f.ruleId === "a11y-image-alt" && f.selector && f.selector.trim()) {
+      const normSel = normalizeSelectorForFingerprint(f.selector, "accessibility");
+      if (normSel) {
+        for (const u of urls) {
+          a11yImageAltElementKeys.add(`${normalizeUrlForFingerprint(u)}::${normSel}`);
+        }
+      }
     }
   }
 
@@ -284,7 +297,19 @@ export function aggregateFindings(
     const primaryRule = SECONDARY_DUPLICATE_RULES[f.ruleId];
     if (primaryRule === "seo-missing-title") {
       const urls = f.affectedUrls ?? [f.affectedUrl];
-      if (urls.every((u) => seoMissingTitleUrls.has(u))) {
+      if (urls.every((u) => seoMissingTitleUrls.has(normalizeUrlForFingerprint(u)))) {
+        return { ...f, duplicatePenaltySuppressed: true };
+      }
+    }
+    if (f.ruleId === "seo-missing-image-alt" && f.selector && f.selector.trim()) {
+      const normSel = normalizeSelectorForFingerprint(f.selector, "accessibility");
+      const urls = f.affectedUrls ?? [f.affectedUrl];
+      if (
+        normSel &&
+        urls.every((u) =>
+          a11yImageAltElementKeys.has(`${normalizeUrlForFingerprint(u)}::${normSel}`),
+        )
+      ) {
         return { ...f, duplicatePenaltySuppressed: true };
       }
     }
@@ -336,6 +361,7 @@ export function calculateCategoryScores(params: {
     }
 
     const seenScoredFingerprints = new Set<string>();
+    const seoRulePenaltyState = new Map<string, { total: number; maxBase: number }>();
     let totalPenalty = 0;
 
     for (const f of catFindings) {
@@ -344,10 +370,26 @@ export function calculateCategoryScores(params: {
       const fp = f.fingerprint ?? computeFindingFingerprint(f);
       if (seenScoredFingerprints.has(fp)) continue;
       seenScoredFingerprints.add(fp);
-      totalPenalty += SEVERITY_PENALTY[f.severity];
+
+      const penalty = SEVERITY_PENALTY[f.severity];
+      if (category === "seo" && PAGE_SPECIFIC_RULES.has(f.ruleId)) {
+        const prev = seoRulePenaltyState.get(f.ruleId) ?? { total: 0, maxBase: 0 };
+        const nextMaxBase = Math.max(prev.maxBase, penalty);
+        const cap = nextMaxBase * 2;
+        const nextTotal = Math.min(cap, prev.total + penalty);
+        totalPenalty += nextTotal - prev.total;
+        seoRulePenaltyState.set(f.ruleId, { total: nextTotal, maxBase: nextMaxBase });
+      } else {
+        totalPenalty += penalty;
+      }
     }
 
-    const ruleScore = Math.max(0, Math.min(100, 100 - totalPenalty));
+    const ruleScore =
+      category === "accessibility"
+        ? totalPenalty === 0
+          ? 100
+          : Math.max(0, Math.min(100, Math.round(100 * Math.exp(-totalPenalty / ACCESSIBILITY_EXP_SCALE))))
+        : Math.max(0, Math.min(100, 100 - totalPenalty));
 
     let score = ruleScore;
     if (

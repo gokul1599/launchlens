@@ -221,6 +221,7 @@ export const ScanReportSchema = z.object({
     durationMs: z.number(),
     aiUsed: z.boolean(),
     measurementDisclaimer: z.string(),
+    scoringVersion: z.string().optional(),
     requestBudget: RequestBudgetStatsSchema.optional(),
   }),
 });

@@ -96,7 +96,7 @@ describe("Audit Intelligence 2.0 — Fingerprinting, Deduplication & Scoring", (
       findings,
       assessedCategories: assessed,
     }).find((c) => c.category === "accessibility")?.score;
-    assert.equal(a11yScore, 70); // 100 - 15 - 15
+    assert.equal(a11yScore, Math.round(100 * Math.exp(-30 / 80))); // 69 (two distinct high findings)
   });
 
   it("suppresses duplicate cross-category penalty for a11y-document-title when seo-missing-title exists", () => {
@@ -185,7 +185,7 @@ describe("Audit Intelligence 2.0 — Fingerprinting, Deduplication & Scoring", (
       findings,
       assessedCategories: assessed,
     }).find((c) => c.category === "seo")?.score;
-    assert.equal(seoScore, 79); // 100 - (3 * 7)
+    assert.equal(seoScore, 86); // 100 - min(2*7, 3*7) (2x per-rule cap)
   });
 
   it("assigns a11y-heading-order and a11y-html-lang to accessibility category", () => {

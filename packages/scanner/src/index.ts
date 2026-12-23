@@ -9,6 +9,7 @@ import {
 } from "playwright";
 import {
   SCANNER_VERSION,
+  SCORING_VERSION,
   ScanConfigSchema,
   SsrfValidationError,
   aggregateFindings,
@@ -1691,6 +1692,7 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
     metadata: {
       durationMs: Date.now() - startedAt,
       aiUsed: false,
+      scoringVersion: SCORING_VERSION,
       measurementDisclaimer:
         "Performance scores reflect simulated laboratory measurements; automated accessibility checks cannot guarantee full WCAG compliance.",
       requestBudget,

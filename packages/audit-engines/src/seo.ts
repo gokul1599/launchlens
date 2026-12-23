@@ -93,6 +93,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   let firstHtmlEl: ElementNode | undefined;
   const ldJsonScripts: ElementNode[] = [];
   let missingAltImages = 0;
+  let firstMissingAltSelector: string | undefined;
   const headings: Array<{ level: number; text: string; selector: string }> = [];
   const anchorHrefs: string[] = [];
 
@@ -143,6 +144,21 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     } else if (tag === "img") {
       if (getAttr(el, "alt") === undefined) {
         missingAltImages += 1;
+        if (missingAltImages === 1) {
+          const idAttr = getAttr(el, "id")?.trim();
+          const classAttr = getAttr(el, "class")?.trim();
+          if (idAttr) {
+            firstMissingAltSelector = `img#${idAttr.slice(0, 64)}`;
+          } else if (classAttr) {
+            const classes = classAttr
+              .split(/\s+/)
+              .filter((c) => c && c.length <= 40)
+              .slice(0, 3)
+              .map((c) => `.${c}`)
+              .join("");
+            if (classes) firstMissingAltSelector = `img${classes}`.slice(0, 120);
+          }
+        }
       }
     } else if (
       tag === "h1" ||
@@ -282,6 +298,11 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
       severity: "medium",
       affectedUrl: pageUrl,
       evidence: `${missingAltImages} <img> element(s) are missing an alt attribute.`,
+      // Only attach an element-level selector when a single image lacks alt so
+      // cross-category deduplication never suppresses unrelated images.
+      ...(missingAltImages === 1 && firstMissingAltSelector
+        ? { selector: firstMissingAltSelector }
+        : {}),
     });
   }
 
