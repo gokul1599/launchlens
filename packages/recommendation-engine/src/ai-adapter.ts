@@ -50,13 +50,13 @@ export interface AiAdapterConfig {
   timeoutMs?: number;
 }
 
-const DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant";
+const DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b";
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MIN_TIMEOUT_MS = 3_000;
 const MAX_TIMEOUT_MS = 15_000;
 const MAX_CACHE_ENTRIES = 100;
 const CACHE_TTL_MS = 10 * 60 * 1000;
-const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]+$/;
+const SAFE_MODEL_RE = /^[a-zA-Z0-9._/-]+$/;
 
 const SEVERITY_RANK: Record<Severity, number> = {
   critical: 5,
