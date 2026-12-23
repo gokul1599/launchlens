@@ -519,6 +519,189 @@ const RULE_TEMPLATES: Record<string, RuleTemplate> = {
       "Inspect the flagged element at 320px and 375px in Chrome DevTools Device Toolbar.",
     ],
   },
+  "links-blocked-redirect": {
+    title: "Link redirects to a blocked network destination",
+    explanation:
+      "An outbound or internal link redirected to an address blocked by LaunchLens SSRF safety controls (such as loopback, private, link-local, or reserved IP space).",
+    visitorImpact:
+      "Visitors cannot reach private or internal destinations from the public web, and the link may be misconfigured.",
+    technicalImpact:
+      "Redirect chains pointing to non-public addresses break link resolution and are halted before navigation for security.",
+    fixInstructions: [
+      "Inspect the server or CMS redirect rule for the source link and ensure it targets a valid public HTTPS URL.",
+      "Remove any accidental localhost, staging, or internal network URLs from public-facing pages.",
+    ],
+    verificationSteps: [
+      "Use `curl -IL` in a safe environment to confirm the redirect resolves to an intended public URL.",
+      "Re-run LaunchLens to verify the finding no longer triggers.",
+    ],
+    manualReviewRequired: true,
+  },
+  "a11y-aria-required-children": {
+    title: "ARIA roles missing required child roles",
+    explanation:
+      "An element uses an ARIA container role (such as `tree`, `tablist`, `menu`, or `list`) without containing the child roles required by the WAI-ARIA specification.",
+    visitorImpact:
+      "Screen readers may announce broken widget structures or omit items during keyboard navigation.",
+    technicalImpact:
+      "Violates WAI-ARIA required owned elements and WCAG 2.2 Success Criterion 1.3.1 (Info and Relationships).",
+    fixInstructions: [
+      "Ensure the container directly owns the child roles required for its ARIA role (e.g., `role=\"tree\"` expects `role=\"treeitem\"` or `role=\"group\"`; `role=\"tablist\"` expects `role=\"tab\"`).",
+      "If the component is standard site navigation rather than an interactive desktop-style widget, prefer removing the ARIA widget role and using native `<nav>`, `<ul>`, and `<li>` elements.",
+    ],
+    codeExample: `<ul role="tree">\n  <li role="treeitem">Item 1</li>\n  <li role="treeitem">Item 2</li>\n</ul>`,
+    verificationSteps: [
+      "Inspect the Accessibility Tree in Chrome DevTools to confirm required child roles are owned by the parent role.",
+      "Re-run LaunchLens to verify the violation is resolved.",
+    ],
+  },
+  "a11y-aria-required-parent": {
+    title: "ARIA roles missing required parent roles",
+    explanation:
+      "An element declares a child ARIA role (such as `treeitem`, `tab`, `menuitem`, or `listitem`) without being enclosed by its required parent role.",
+    visitorImpact:
+      "Assistive technologies cannot convey item count, hierarchy, or navigation context for these controls.",
+    technicalImpact:
+      "Violates WAI-ARIA required context roles and WCAG 2.2 Success Criterion 1.3.1 (Info and Relationships).",
+    fixInstructions: [
+      "Wrap the element inside the parent role required by WAI-ARIA (e.g., `role=\"treeitem\"` inside `role=\"tree\"` or `role=\"group\"`; `role=\"tab\"` inside `role=\"tablist\"`).",
+      "Alternatively, replace custom ARIA widget roles with native semantic HTML (`<ul>`/`<li>`, `<button>`, `<a>`) when complex keyboard patterns are not needed.",
+    ],
+    codeExample: `<ul role="menu">\n  <li role="menuitem"><a href="/docs">Docs</a></li>\n</ul>`,
+    verificationSteps: [
+      "Check the Accessibility Tree in Chrome DevTools to confirm the parent-child role relationship is intact.",
+      "Re-run LaunchLens to verify the finding is cleared.",
+    ],
+  },
+  "a11y-target-size": {
+    title: "Interactive targets may be too small or crowded",
+    explanation:
+      "WCAG 2.2 Success Criterion 2.5.8 (Target Size Minimum) requires pointer targets to be at least 24×24 CSS pixels or have sufficient spacing from adjacent targets, unless an exception applies (such as inline links inside a sentence, user-agent controls, or essential sizing).",
+    visitorImpact:
+      "Users with motor impairments, tremors, or touch-screen devices may accidentally activate the wrong adjacent control.",
+    technicalImpact:
+      "Violates WCAG 2.2 Success Criterion 2.5.8 (Level AA).",
+    fixInstructions: [
+      "Increase the clickable/tappable area of buttons, icon controls, and compact navigation links to at least 24×24 CSS pixels using `min-width`, `min-height`, or `padding`.",
+      "Alternatively, add spacing around undersized targets so a 24px-diameter circle centered on each target does not intersect another target.",
+      "Confirm whether flagged links qualify for the inline-text exception before changing prose typography.",
+    ],
+    codeExample: `.icon-button {\n  min-width: 24px;\n  min-height: 24px;\n  padding: 4px 8px;\n}`,
+    verificationSteps: [
+      "Measure the rendered hit box and spacing in Chrome DevTools layout overlay.",
+      "Re-run LaunchLens and manually review any inline-text links.",
+    ],
+    manualReviewRequired: true,
+  },
+  "a11y-nested-interactive": {
+    title: "Interactive controls are nested inside one another",
+    explanation:
+      "One interactive element (such as `<a>`, `<button>`, or `<input>`) is nested inside another interactive control (such as `<summary>`, `<button>`, or `<a>`).",
+    visitorImpact:
+      "Screen readers may skip or misannounce the inner control, and keyboard/pointer users can experience unpredictable activation.",
+    technicalImpact:
+      "Violates HTML content model rules and WCAG 2.2 Success Criterion 4.1.2 (Name, Role, Value).",
+    fixInstructions: [
+      "Move the nested link or button out as a sibling element rather than placing it inside another interactive control.",
+      "For `<details>`/`<summary>` menus containing a link, separate the disclosure toggle from the navigation link or keep plain text inside `<summary>`.",
+    ],
+    codeExample: `<div class="nav-row">\n  <a href="/docs/html">HTML</a>\n  <button type="button" aria-expanded="false">Toggle submenu</button>\n</div>`,
+    verificationSteps: [
+      "Tab through the control with a keyboard and confirm each interactive action receives distinct focus.",
+      "Re-run LaunchLens to verify the nested-interactive finding is gone.",
+    ],
+  },
+  "a11y-list": {
+    title: "List elements contain invalid direct children",
+    explanation:
+      "A `<ul>` or `<ol>` element directly contains nodes other than `<li>`, `<script>`, or `<template>` (such as `<div>`, `<a>`, or `<span>`).",
+    visitorImpact:
+      "Screen readers cannot accurately announce list item counts or allow users to step between list items cleanly.",
+    technicalImpact:
+      "Violates HTML list content model and WCAG 2.2 Success Criterion 1.3.1 (Info and Relationships).",
+    fixInstructions: [
+      "Wrap direct child elements inside `<li>` elements, or move non-item headings/wrappers outside the `<ul>`/`<ol>`.",
+      "If the container is not actually a list, replace `<ul>`/`<ol>` with a semantic wrapper such as `<div>` or `<nav>`.",
+    ],
+    codeExample: `<ul>\n  <li><a href="/about">About</a></li>\n  <li><a href="/contact">Contact</a></li>\n</ul>`,
+    verificationSteps: [
+      "Inspect the DOM children of the flagged `<ul>`/`<ol>` element.",
+      "Re-run LaunchLens to verify the violation no longer triggers.",
+    ],
+  },
+  "a11y-listitem": {
+    title: "List item elements are missing a list parent",
+    explanation:
+      "One or more `<li>` elements are not contained inside a semantic `<ul>`, `<ol>`, or `<menu>` parent element (or their parent's semantics were overridden by an ARIA role).",
+    visitorImpact:
+      "Assistive technologies cannot announce list structure or item position reliably.",
+    technicalImpact:
+      "Violates HTML list semantics and WCAG 2.2 Success Criterion 1.3.1 (Info and Relationships).",
+    fixInstructions: [
+      "Wrap orphaned `<li>` elements inside a `<ul>` or `<ol>` parent without overriding its native list role.",
+      "If the parent intentionally uses a non-list ARIA role, replace `<li>` with a `<div>` or match the required ARIA child role.",
+    ],
+    codeExample: `<ul class="meta-nav">\n  <li><a href="/">Home</a></li>\n</ul>`,
+    verificationSteps: [
+      "Inspect the parent chain of the flagged `<li>` in DevTools Accessibility Tree.",
+      "Re-run LaunchLens to confirm the finding is resolved.",
+    ],
+  },
+  "a11y-label-content-name-mismatch": {
+    title: "Accessible name does not match visible label text",
+    explanation:
+      "An interactive element defines an `aria-label` (or `aria-labelledby`) that omits or contradicts the text visibly displayed on screen.",
+    visitorImpact:
+      "Speech-input users who speak the visible button or link text (e.g., \"Click Tutorial\") cannot activate the control.",
+    technicalImpact:
+      "Violates WCAG 2.2 Success Criterion 2.5.3 (Label in Name).",
+    fixInstructions: [
+      "Ensure the accessible name includes the exact visible text string, ideally at the beginning.",
+      "Prefer omitting `aria-label` when the visible text already describes the control clearly.",
+    ],
+    codeExample: `<a href="/learn">Take the Tutorial</a>`,
+    verificationSteps: [
+      "Compare the element's visible text with its computed Name in Chrome DevTools Accessibility tab.",
+      "Re-run LaunchLens to confirm the mismatch is resolved.",
+    ],
+  },
+  "a11y-link-in-text-block": {
+    title: "Inline links rely only on color to stand out",
+    explanation:
+      "Links inside surrounding body text lack a non-color visual distinction (such as an underline or border) and may have insufficient contrast against neighboring text.",
+    visitorImpact:
+      "Users with color vision deficiencies or low contrast perception may fail to recognize that text is clickable.",
+    technicalImpact:
+      "Violates WCAG 2.2 Success Criterion 1.4.1 (Use of Color).",
+    fixInstructions: [
+      "Add a clear non-color cue such as `text-decoration: underline` to links inside text blocks (especially on default and hover/focus states).",
+      "Alternatively, ensure at least 3:1 contrast between the link color and surrounding text plus 4.5:1 against the background, and a clear hover/focus cue.",
+    ],
+    codeExample: `main p a {\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}`,
+    verificationSteps: [
+      "Preview the page in grayscale or DevTools Rendering → Emulate vision deficiencies.",
+      "Re-run LaunchLens to verify the finding is cleared.",
+    ],
+  },
+  "a11y-aria-valid-attr-value": {
+    title: "ARIA attribute contains an invalid value",
+    explanation:
+      "An element specifies an `aria-*` attribute whose value is malformed, empty, or references an element ID that does not exist in the current DOM (for example `aria-controls=\"missing-id\"`).",
+    visitorImpact:
+      "Screen readers may ignore the attribute or fail to expose the relationship between a control and the region it updates.",
+    technicalImpact:
+      "Violates WAI-ARIA attribute value constraints and WCAG 2.2 Success Criterion 4.1.2 (Name, Role, Value).",
+    fixInstructions: [
+      "Verify the attribute value matches the WAI-ARIA allowed token list, boolean (`true`/`false`), or existing DOM element ID(s).",
+      "For custom elements or lazy-rendered drawers/sidebars, ensure the referenced ID exists in the same light DOM tree before setting `aria-controls` / `aria-labelledby`, or omit the attribute until the target mounts.",
+    ],
+    codeExample: `<button type="button" aria-expanded="false" aria-controls="main-sidebar">Toggle sidebar</button>\n<aside id="main-sidebar">...</aside>`,
+    verificationSteps: [
+      "Inspect the flagged `aria-*` attribute and verify any referenced ID exists via `document.getElementById(...)`.",
+      "Re-run LaunchLens to confirm the violation is resolved.",
+    ],
+    manualReviewRequired: true,
+  },
 };
 
 export function normalizeIssueToFinding(raw: RawIssue): Finding {

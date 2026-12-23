@@ -334,4 +334,41 @@ describe("Audit Intelligence 2.0 — Browser Integration (Frames & Mobile)", () 
     assert.ok(report.findings.some((f) => f.ruleId === "seo-missing-meta-description"));
     assert.ok(report.findings.some((f) => f.ruleId === "seo-missing-canonical"));
   });
+
+  it("populates bounded selectors for mobile-clipped-content beyond 60 DOM elements and mobile-horizontal-overflow", async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      const fillers = Array.from({ length: 75 }, (_, i) => `<div>item ${i}</div>`).join("");
+      await page.setContent(`<!doctype html>
+        <html lang="en">
+          <head><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
+          <body>
+            ${fillers}
+            <section id="deep-clip" style="width: 200px; overflow-x: hidden;">
+              <div style="width: 650px;">Wide inner content</div>
+            </section>
+            <nav class="wide-nav-bar" style="width: 720px; height: 20px;">Wide nav</nav>
+          </body>
+        </html>`);
+
+      const issues = await runMobileAudit(page, "https://example.com/mobile");
+      const clipped = issues.find((i) => i.ruleId === "mobile-clipped-content");
+      const overflow = issues.find((i) => i.ruleId === "mobile-horizontal-overflow");
+
+      assert.ok(clipped);
+      assert.equal(clipped.selector, "section#deep-clip");
+      assert.equal(clipped.evidence.includes("section#deep-clip"), true);
+      assert.equal(clipped.evidence.includes("overflow-x: hidden"), true);
+      assert.ok(clipped.selector!.length <= 120);
+
+      assert.ok(overflow);
+      assert.ok(overflow.selector);
+      assert.ok(overflow.selector.length <= 120);
+      assert.equal(overflow.evidence.includes("px)"), true);
+    } finally {
+      await page.close();
+      await context.close();
+    }
+  });
 });

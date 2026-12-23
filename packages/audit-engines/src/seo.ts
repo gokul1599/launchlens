@@ -93,7 +93,7 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   let firstHtmlEl: ElementNode | undefined;
   const ldJsonScripts: ElementNode[] = [];
   let missingAltImages = 0;
-  const headings: number[] = [];
+  const headings: Array<{ level: number; text: string; selector: string }> = [];
   const anchorHrefs: string[] = [];
 
   traverseElements(document, (el) => {
@@ -104,8 +104,8 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
     } else if (tag === "title" && !firstTitleEl) {
       firstTitleEl = el;
     } else if (tag === "meta") {
-      const nameAttr = getAttr(el, "name");
-      const propAttr = getAttr(el, "property");
+      const nameAttr = getAttr(el, "name")?.trim().toLowerCase();
+      const propAttr = getAttr(el, "property")?.trim().toLowerCase();
       const content = getAttr(el, "content");
 
       if (nameAttr === "description" && !hasMetaDescription) {
@@ -127,12 +127,17 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
         ogImage = content?.trim();
       }
     } else if (tag === "link") {
-      if (getAttr(el, "rel") === "canonical" && !hasCanonical) {
+      const relTokens = (getAttr(el, "rel") ?? "")
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      if (relTokens.includes("canonical") && !hasCanonical) {
         hasCanonical = true;
         firstCanonical = getAttr(el, "href");
       }
     } else if (tag === "script") {
-      if (getAttr(el, "type") === "application/ld+json") {
+      const scriptMime = (getAttr(el, "type") ?? "").split(";")[0]?.trim().toLowerCase();
+      if (scriptMime === "application/ld+json") {
         ldJsonScripts.push(el);
       }
     } else if (tag === "img") {
@@ -148,7 +153,12 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
       tag === "h6"
     ) {
       const level = Number.parseInt(tag.slice(1), 10);
-      if (!Number.isNaN(level)) headings.push(level);
+      if (!Number.isNaN(level)) {
+        const headingText = getTextContent(el).replace(/\s+/g, " ").trim().slice(0, 60);
+        const idAttr = getAttr(el, "id")?.trim();
+        const selector = idAttr ? `${tag}#${idAttr.slice(0, 64)}` : tag;
+        headings.push({ level, text: headingText, selector });
+      }
     } else if (tag === "a") {
       const href = getAttr(el, "href");
       if (href !== undefined) {
@@ -276,26 +286,39 @@ export function runSeoAudit(html: string, pageUrl: string): SeoAuditResult {
   }
 
   // Heading hierarchy check
-  const h1Count = headings.filter((h) => h === 1).length;
-  let skippedLevel = false;
+  const h1Count = headings.filter((h) => h.level === 1).length;
+  let skippedTransition:
+    | {
+        prev: { level: number; text: string; selector: string };
+        curr: { level: number; text: string; selector: string };
+      }
+    | undefined;
   for (let i = 1; i < headings.length; i++) {
-    const prev = headings[i - 1] ?? 1;
-    const curr = headings[i] ?? 1;
-    if (curr > prev + 1) {
-      skippedLevel = true;
+    const prev = headings[i - 1];
+    const curr = headings[i];
+    if (prev && curr && curr.level > prev.level + 1) {
+      skippedTransition = { prev, curr };
       break;
     }
   }
-  if (h1Count === 0 || skippedLevel) {
+  if (h1Count === 0 || skippedTransition) {
+    const evidence =
+      h1Count === 0
+        ? "No <h1> heading found on the page."
+        : (() => {
+            const p = skippedTransition!.prev;
+            const c = skippedTransition!.curr;
+            const pLabel = p.text ? `h${p.level} ("${p.text}")` : `h${p.level}`;
+            const cLabel = c.text ? `h${c.level} ("${c.text}")` : `h${c.level}`;
+            return `Heading level skipped: ${pLabel} -> ${cLabel}.`;
+          })();
     issues.push({
       ruleId: "a11y-heading-order",
       category: "accessibility",
       severity: "medium",
       affectedUrl: pageUrl,
-      evidence:
-        h1Count === 0
-          ? "No <h1> heading found on the page."
-          : `Heading levels skip hierarchy: ${headings.map((h) => `h${h}`).join(" -> ")}`,
+      evidence,
+      selector: skippedTransition?.curr.selector,
     });
   }
 

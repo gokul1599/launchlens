@@ -169,7 +169,7 @@ describe("SSRF & Browser Network Isolation Integration", () => {
 
     assert.equal(blockedDestinationHits, 0);
     assert.equal(issues.length, 3);
-    assert.ok(issues.every((i) => i.ruleId === "links-redirect-chain"));
+    assert.ok(issues.every((i) => i.ruleId === "links-blocked-redirect"));
   });
 
   it("blocks service worker registration in scan context", async () => {

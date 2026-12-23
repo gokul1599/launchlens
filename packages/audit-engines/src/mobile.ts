@@ -16,16 +16,42 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
   try {
     const overflowViewports: string[] = [];
     let firstOverflowSelector = "";
+    let firstOverflowDetail = "";
     let hasValidViewport = true;
     let viewportContent = "";
     let smallTextCount = 0;
     let clippedSelector = "";
+    let clippedDetail = "";
 
     for (const vp of RESPONSIVE_VIEWPORTS) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.waitForTimeout(80);
 
       const checks = await page.evaluate(() => {
+        const buildSafeSelector = (el: Element): string => {
+          const tag = el.tagName.toLowerCase();
+          if (el.id) {
+            const safeId = el.id.replace(/\s+/g, "").slice(0, 64);
+            return `${tag}#${safeId}`.slice(0, 120);
+          }
+          const classList = Array.from(el.classList)
+            .filter((c) => c && c.length <= 40)
+            .slice(0, 3)
+            .map((c) => `.${c.replace(/[^a-zA-Z0-9_-]/g, "")}`)
+            .filter((c) => c.length > 1)
+            .join("");
+          if (classList) {
+            return `${tag}${classList}`.slice(0, 120);
+          }
+          const parent = el.parentElement;
+          if (parent && parent.tagName) {
+            const pTag = parent.tagName.toLowerCase();
+            const pId = parent.id ? `#${parent.id.replace(/\s+/g, "").slice(0, 40)}` : "";
+            return `${pTag}${pId} > ${tag}`.slice(0, 120);
+          }
+          return tag;
+        };
+
         const viewportMeta = document.querySelector('meta[name="viewport"]');
         const vpContent = viewportMeta?.getAttribute("content") ?? "";
         const validVp =
@@ -37,13 +63,15 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
         const hasOverflow = scrollWidth > innerWidth + 2;
 
         let overflowSel = "";
+        let overflowDesc = "";
         if (hasOverflow) {
-          for (const el of Array.from(document.querySelectorAll("*"))) {
+          const candidates = Array.from(document.querySelectorAll("*")).slice(0, 500);
+          for (const el of candidates) {
             const rect = el.getBoundingClientRect();
             if (rect.right > innerWidth + 2 && rect.width > 0) {
-              const tag = el.tagName.toLowerCase();
-              const id = el.id ? `#${el.id}` : "";
-              overflowSel = `${tag}${id} (right=${Math.round(rect.right)}px > ${innerWidth}px)`;
+              overflowSel = buildSafeSelector(el);
+              const overflowPx = Math.round(rect.right - innerWidth);
+              overflowDesc = `${overflowSel} (right=${Math.round(rect.right)}px > ${innerWidth}px, +${overflowPx}px)`;
               break;
             }
           }
@@ -107,11 +135,22 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
         };
 
         let clippedSel = "";
-        for (const el of Array.from(document.querySelectorAll("div, section, nav, main")).slice(0, 60)) {
+        let clippedDesc = "";
+        const clipCandidates = Array.from(
+          document.querySelectorAll("div, section, nav, main, article, aside"),
+        ).slice(0, 400);
+        for (const el of clipCandidates) {
           const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") continue;
           if (isVisuallyHiddenOrDecorative(el, style)) continue;
-          if (style.overflowX === "hidden" && el.scrollWidth > el.clientWidth + 4 && el.clientWidth > 0) {
-            clippedSel = `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""} (scrollWidth=${el.scrollWidth}px > clientWidth=${el.clientWidth}px)`;
+          if (
+            style.overflowX === "hidden" &&
+            el.scrollWidth > el.clientWidth + 4 &&
+            el.clientWidth > 0
+          ) {
+            clippedSel = buildSafeSelector(el);
+            const overflowPx = Math.round(el.scrollWidth - el.clientWidth);
+            clippedDesc = `${clippedSel} (scrollWidth=${el.scrollWidth}px > clientWidth=${el.clientWidth}px, +${overflowPx}px, overflow-x: ${style.overflowX})`;
             break;
           }
         }
@@ -134,7 +173,9 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
           vpContent,
           hasOverflow,
           overflowSel,
+          overflowDesc,
           clippedSel,
+          clippedDesc,
           smallCount,
         };
       });
@@ -145,10 +186,12 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
         overflowViewports.push(vp.label);
         if (!firstOverflowSelector && checks.overflowSel) {
           firstOverflowSelector = checks.overflowSel;
+          firstOverflowDetail = checks.overflowDesc;
         }
       }
       if (!clippedSelector && checks.clippedSel) {
         clippedSelector = checks.clippedSel;
+        clippedDetail = checks.clippedDesc;
       }
       smallTextCount = Math.max(smallTextCount, checks.smallCount);
     }
@@ -173,8 +216,9 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
         severity: "high",
         affectedUrl: pageUrl,
         evidence: `Horizontal overflow detected at viewport(s): ${overflowViewports.join(", ")}.${
-          firstOverflowSelector ? ` Offending element: ${firstOverflowSelector}` : ""
+          firstOverflowDetail ? ` Offending element: ${firstOverflowDetail}` : ""
         }`,
+        ...(firstOverflowSelector ? { selector: firstOverflowSelector } : {}),
       });
     }
 
@@ -184,7 +228,8 @@ export async function runMobileAudit(page: Page, pageUrl: string): Promise<RawIs
         category: "mobile",
         severity: "medium",
         affectedUrl: pageUrl,
-        evidence: `Container with overflow-x: hidden clips inner content: ${clippedSelector}`,
+        evidence: `Container with overflow-x: hidden clips inner content: ${clippedDetail}`,
+        selector: clippedSelector,
       });
     }
 

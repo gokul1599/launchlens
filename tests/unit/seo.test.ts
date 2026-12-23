@@ -126,7 +126,7 @@ describe("SEO Audit Engine (parse5)", () => {
     const skippedRes = runSeoAudit(skipped, "https://example.com/");
     assert.equal(
       skippedRes.issues.find((i) => i.ruleId === "a11y-heading-order")?.evidence,
-      "Heading levels skip hierarchy: h1 -> h3",
+      'Heading level skipped: h1 ("One") -> h3 ("Three").',
     );
   });
 

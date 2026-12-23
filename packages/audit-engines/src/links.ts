@@ -50,12 +50,12 @@ async function checkSingleLink(
       throwIfAborted(options.signal, "Scan cancelled.");
       if (err instanceof SsrfValidationError) {
         return {
-          ruleId: "links-redirect-chain",
+          ruleId: "links-blocked-redirect",
           category: "links",
           severity: "high",
           title: "Link redirects to blocked network destination",
           affectedUrl: linkUrl,
-          evidence: `Blocked target ${currentUrl}: ${err.message}`,
+          evidence: `Redirect target was blocked by SSRF safety validation (${err.code}).`,
         };
       }
       return null;
