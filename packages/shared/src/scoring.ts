@@ -60,8 +60,42 @@ export function sortFindingsByPriority(findings: readonly Finding[]): Finding[] 
   });
 }
 
-function normalizeEvidenceForFingerprint(evidence: string): string {
-  return evidence
+/**
+ * Transient navigation/UI state classes that vary per page URL without changing
+ * the underlying accessibility root cause in shared templates.
+ */
+const TRANSIENT_STATE_CLASSES = new Set<string>([
+  "active",
+  "current",
+  "current_item",
+  "current-item",
+  "current_branch",
+  "current-branch",
+  "selected",
+  "selectedcurrent_branch",
+  "is-active",
+  "is-current",
+  "is-selected",
+  "is-open",
+  "is-expanded",
+  "is-focused",
+  "focused",
+  "hover",
+  "open",
+]);
+
+function normalizeEvidenceForFingerprint(evidence: string, category: Category): string {
+  let normalized = evidence;
+
+  // For accessibility rules (notably axe-core), the trailing " — Example: <html>..."
+  // snippet captures only the first matched DOM node and frequently churns across
+  // pages due to active CSS classes, dynamic text, or slice truncation.
+  // The stable violation description and normalized selector remain in the fingerprint.
+  if (category === "accessibility") {
+    normalized = normalized.replace(/\s+[—–-]\s+Example:\s+[\s\S]*$/i, "");
+  }
+
+  return normalized
     .replace(/\(\d+\s+elements?\s+affected\)/gi, "")
     .replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => {
       try {
@@ -76,6 +110,58 @@ function normalizeEvidenceForFingerprint(evidence: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+}
+
+function normalizeSelectorForFingerprint(selector: string, category: Category): string {
+  let normalized = selector.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalized || category !== "accessibility") {
+    return normalized;
+  }
+
+  // Strip non-distinguishing document-root prefixes.
+  normalized = normalized.replace(/^(?:html|body)\s*>\s*/i, "");
+
+  // Normalize class lists inside each compound selector segment:
+  // drop transient UI/nav state classes and sort remaining classes deterministically
+  // so ".tier-1.element-1" === ".element-1.tier-1" and ".nav.active" === ".nav".
+  normalized = normalized
+    .split(/\s*([>+~]|\s)\s*/)
+    .map((part) => {
+      if (part === "" || part === ">" || part === "+" || part === "~" || part === " ") {
+        return part;
+      }
+      const attrBlocks: string[] = [];
+      const withPlaceholders = part.replace(/\[[^\]]*\]/g, (m) => {
+        const idx = attrBlocks.push(m) - 1;
+        return `@@ATTR${idx}@@`;
+      });
+      const classes: string[] = [];
+      const withoutClasses = withPlaceholders.replace(
+        /\.((?:\\.|[a-z0-9_-])+)/gi,
+        (_m, cls: string) => {
+          if (!TRANSIENT_STATE_CLASSES.has(cls)) {
+            classes.push(cls);
+          }
+          return "";
+        },
+      );
+      const restored = withoutClasses.replace(
+        /@@ATTR(\d+)@@/g,
+        (_m, i: string) => attrBlocks[Number(i)] ?? "",
+      );
+      if (classes.length === 0) return restored || part;
+      classes.sort();
+      const sorted = Array.from(new Set(classes))
+        .map((c) => `.${c}`)
+        .join("");
+      return `${restored}${sorted}`;
+    })
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([>+~])\s*/g, " $1 ")
+    .trim();
+
+  return normalized;
 }
 
 /**
@@ -116,8 +202,11 @@ function normalizeUrlForFingerprint(rawUrl: string): string {
 export function computeFindingFingerprint(
   finding: Pick<Finding, "ruleId" | "category" | "selector" | "evidence" | "affectedUrl">,
 ): string {
-  const normalizedSelector = (finding.selector ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-  const normalizedEvidence = normalizeEvidenceForFingerprint(finding.evidence);
+  const normalizedSelector = normalizeSelectorForFingerprint(
+    finding.selector ?? "",
+    finding.category,
+  );
+  const normalizedEvidence = normalizeEvidenceForFingerprint(finding.evidence, finding.category);
   const isPageSpecific =
     PAGE_SPECIFIC_RULES.has(finding.ruleId) || finding.category === "performance";
   if (isPageSpecific) {

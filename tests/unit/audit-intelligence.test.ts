@@ -198,4 +198,207 @@ describe("Audit Intelligence 2.0 — Fingerprinting, Deduplication & Scoring", (
     assert.equal(heading?.category, "accessibility");
     assert.equal(lang?.category, "accessibility");
   });
+
+  it("merges identical a11y template findings despite differing example HTML snippets and element counts", () => {
+    const home = makeFinding({
+      id: "py-1",
+      ruleId: "a11y-listitem",
+      category: "accessibility",
+      severity: "high",
+      selector: ".python-meta",
+      affectedUrl: "https://www.python.org/",
+      evidence:
+        'Ensure <li> elements are used semantically (25 elements affected) — Example: <li class="python-meta current_item selectedcurrent_branch selected">\n  <a href="/" title="The Python Programming Language">Python</a>\n</li>',
+    });
+    const psf = makeFinding({
+      id: "py-2",
+      ruleId: "a11y-listitem",
+      category: "accessibility",
+      severity: "high",
+      selector: ".python-meta",
+      affectedUrl: "https://www.python.org/psf-landing/",
+      evidence:
+        'Ensure <li> elements are used semantically (26 elements affected) — Example: <li class="python-meta ">\n  <a href="/" title="The Python Programming Language">Python</a>\n</li>',
+    });
+    const jobs = makeFinding({
+      id: "py-3",
+      ruleId: "a11y-listitem",
+      category: "accessibility",
+      severity: "high",
+      selector: ".python-meta",
+      affectedUrl: "https://www.python.org/jobs/",
+      evidence:
+        'Ensure <li> elements are used semantically (26 elements affected) — Example: <li class="python-meta ">\n  <a href="/jobs/" title="Jobs">Jobs</a>\n</li>',
+    });
+
+    const fp1 = computeFindingFingerprint(home);
+    const fp2 = computeFindingFingerprint(psf);
+    const fp3 = computeFindingFingerprint(jobs);
+    assert.equal(fp1, fp2);
+    assert.equal(fp2, fp3);
+    assert.equal(fp1.includes("example:"), false);
+
+    const aggregated = aggregateFindings([home, psf, jobs]);
+    assert.equal(aggregated.length, 1);
+    assert.equal(aggregated[0]?.scope, "site_wide");
+    assert.equal(aggregated[0]?.affectedPageCount, 3);
+    assert.equal(aggregated[0]?.occurrenceCount, 3);
+    assert.deepEqual(aggregated[0]?.affectedUrls, [
+      "https://www.python.org/",
+      "https://www.python.org/psf-landing/",
+      "https://www.python.org/jobs/",
+    ]);
+  });
+
+  it("normalizes transient UI state classes and class ordering in a11y selectors without corrupting attribute selectors", () => {
+    const f1 = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "html > nav > li.element-1.tier-1.current_item.selected > a[href=\"https://example.com/a.html\"]",
+      evidence: "Ensure the contrast meets WCAG 2 AA thresholds — Example: <a class=\"active\">A</a>",
+    });
+    const f2 = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "nav > li.tier-1.element-1 > a[href=\"https://example.com/a.html\"]",
+      evidence: "Ensure the contrast meets WCAG 2 AA thresholds — Example: <a>B</a>",
+    });
+    const fDifferentAttr = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "nav > li.tier-1.element-1 > a[href=\"https://example.com/b.html\"]",
+      evidence: "Ensure the contrast meets WCAG 2 AA thresholds — Example: <a>B</a>",
+    });
+    const fDifferentLandmark = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "footer > li.tier-1.element-1 > a[href=\"https://example.com/a.html\"]",
+      evidence: "Ensure the contrast meets WCAG 2 AA thresholds — Example: <a>B</a>",
+    });
+
+    assert.equal(computeFindingFingerprint(f1), computeFindingFingerprint(f2));
+    assert.notEqual(computeFindingFingerprint(f1), computeFindingFingerprint(fDifferentAttr));
+    assert.notEqual(computeFindingFingerprint(f1), computeFindingFingerprint(fDifferentLandmark));
+  });
+
+  it("keeps different rule IDs distinct, tracks repeated same-page occurrences, and stays deterministic", () => {
+    const r1 = makeFinding({
+      id: "o-1",
+      ruleId: "a11y-list",
+      category: "accessibility",
+      selector: ".subnav",
+      affectedUrl: "https://example.com/",
+      evidence: "Ensure that lists are structured correctly — Example: <ul>1</ul>",
+    });
+    const r2 = makeFinding({
+      id: "o-2",
+      ruleId: "a11y-list",
+      category: "accessibility",
+      selector: ".subnav",
+      affectedUrl: "https://example.com/",
+      evidence: "Ensure that lists are structured correctly — Example: <ul>2</ul>",
+    });
+    const otherRule = makeFinding({
+      id: "o-3",
+      ruleId: "a11y-listitem",
+      category: "accessibility",
+      selector: ".subnav",
+      affectedUrl: "https://example.com/",
+      evidence: "Ensure that lists are structured correctly — Example: <li>1</li>",
+    });
+
+    assert.equal(computeFindingFingerprint(r1), computeFindingFingerprint(r1));
+    assert.notEqual(computeFindingFingerprint(r1), computeFindingFingerprint(otherRule));
+
+    const agg = aggregateFindings([r1, r2, otherRule]);
+    assert.equal(agg.length, 2);
+    const listFinding = agg.find((f) => f.ruleId === "a11y-list");
+    assert.equal(listFinding?.affectedPageCount, 1);
+    assert.equal(listFinding?.occurrenceCount, 2);
+    assert.equal(listFinding?.scope, "page_specific");
+  });
+
+  it("preserves attribute selectors adjacent to class names and escaped Tailwind slashes", () => {
+    const pyRole = makeFinding({
+      ruleId: "a11y-aria-required-parent",
+      category: "accessibility",
+      selector: '.element-1.tier-1 > .subnav > .element-1.tier-2[role="treeitem"]',
+      evidence: "Ensure elements with an ARIA role that require parent roles are contained by them",
+    });
+    const pyRoleDiff = makeFinding({
+      ruleId: "a11y-aria-required-parent",
+      category: "accessibility",
+      selector: '.element-1.tier-1 > .subnav > .element-1.tier-2[role="menuitem"]',
+      evidence: "Ensure elements with an ARIA role that require parent roles are contained by them",
+    });
+    const fpPy = computeFindingFingerprint(pyRole);
+    assert.equal(fpPy.includes("@@ATTR"), false);
+    assert.equal(fpPy.includes('[role="treeitem"]'), true);
+    assert.notEqual(fpPy, computeFindingFingerprint(pyRoleDiff));
+
+    const nextTarget = makeFinding({
+      ruleId: "a11y-target-size",
+      category: "accessibility",
+      selector: '.group\\/osslink.block[href$="svelte.dev/"]',
+      evidence: "Ensure touch targets have sufficient size and space",
+    });
+    const nextTargetDiff = makeFinding({
+      ruleId: "a11y-target-size",
+      category: "accessibility",
+      selector: '.group\\/osslink.block[href$="react.dev/"]',
+      evidence: "Ensure touch targets have sufficient size and space",
+    });
+    const fpNext = computeFindingFingerprint(nextTarget);
+    assert.equal(fpNext.includes("@@ATTR"), false);
+    assert.equal(fpNext.includes(".group\\/osslink"), true);
+    assert.equal(fpNext.includes('[href$="svelte.dev/"]'), true);
+    assert.notEqual(fpNext, computeFindingFingerprint(nextTargetDiff));
+  });
+
+  it("separates distinct landmarks, arbitrary wrapper IDs, and same-example different-violation cases", () => {
+    const navPrimary = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "nav.primary > a",
+      evidence: "Ensure contrast meets WCAG 2 AA — Example: <a>Link</a>",
+    });
+    const navSecondary = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "nav.secondary > a",
+      evidence: "Ensure contrast meets WCAG 2 AA — Example: <a>Link</a>",
+    });
+    const wrapperWithId = makeFinding({
+      ruleId: "a11y-list",
+      category: "accessibility",
+      selector: "#container > .element-1.tier-1 > .subnav",
+      evidence: "Ensure that lists are structured correctly — Example: <ul class=\"subnav\">",
+    });
+    const wrapperWithoutId = makeFinding({
+      ruleId: "a11y-list",
+      category: "accessibility",
+      selector: ".element-1.tier-1 > .subnav",
+      evidence: "Ensure that lists are structured correctly — Example: <ul class=\"subnav\">",
+    });
+    const sameExampleDiffDesc = makeFinding({
+      ruleId: "a11y-color-contrast",
+      category: "accessibility",
+      selector: "nav.primary > a",
+      evidence: "Ensure link is distinguishable without relying on color — Example: <a>Link</a>",
+    });
+
+    assert.notEqual(
+      computeFindingFingerprint(navPrimary),
+      computeFindingFingerprint(navSecondary),
+    );
+    // Conservative: keep wrapper IDs distinct rather than risking merging #header with #footer
+    assert.notEqual(
+      computeFindingFingerprint(wrapperWithId),
+      computeFindingFingerprint(wrapperWithoutId),
+    );
+    assert.notEqual(
+      computeFindingFingerprint(navPrimary),
+      computeFindingFingerprint(sameExampleDiffDesc),
+    );
+  });
 });
