@@ -114,7 +114,73 @@ When `ai-summary: "true"`, the Action calls `POST /api/scans/[jobId]/explain` us
 
 The original local browser-scanning composite Action remains available inside this repository at `.github/actions/launchlens/action.yml` using `@launchlens/cli-local`.
 
+## PR Intelligence (v1.1.0 — Opt-In)
+
+Compare a **base** (production) URL and a **preview** (pull-request) URL on `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`) or `workflow_dispatch`:
+
+```yaml
+name: LaunchLens PR Intelligence
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write # Required only when comment-on-pr is "true"
+
+jobs:
+  pr-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run LaunchLens PR Intelligence
+        id: launchlens
+        uses: gokul1599/launchlens@v1 # Pending v1.1.0 tag; use feature branch SHA during testing
+        with:
+          base-url: "https://example.com/"
+          preview-url: "https://preview.example.com/"
+          max-pages: "3"
+          format: "json,html"
+          output-dir: "./launchlens-pr-reports"
+          fail-on-regression: "true"
+          max-score-drop: "5"
+          fail-on-new-critical: "true"
+          comment-on-pr: "true"
+          github-token: ${{ github.token }}
+          ai-summary: "false"
+
+      - name: Upload PR Audit Reports
+        if: always() && steps.launchlens.outputs.report-dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: launchlens-pr-reports
+          path: ${{ steps.launchlens.outputs.report-dir }}
+          retention-days: 14
+```
+
+### PR Intelligence Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `base-url` | `""` | Base/production URL for comparison |
+| `preview-url` | `""` | Pull-request preview URL for comparison |
+| `fail-on-regression` | `false` | Fail if overall or any assessed category score drops |
+| `max-score-drop` | `""` | Maximum allowed overall score drop (`0`–`100`) |
+| `fail-on-new-critical` | `true` | Fail if any new critical finding is introduced |
+| `fail-on-new-high` | `false` | Fail if any new high-severity finding is introduced |
+| `max-new-high-findings` | `""` | Maximum allowed new high-severity findings |
+| `fail-on-unassessed` | `false` | Fail if preview overall or category score is unassessed |
+| `comment-on-pr` | `false` | Create/update one LaunchLens comment using a stable HTML marker |
+| `github-token` | `""` | GitHub token (`${{ github.token }}`) used only for PR comments |
+
+### Fork PR Security
+
+- Never use `pull_request_target` to execute untrusted contributor code.
+- Fork pull requests are automatically detected (`isFork: true`) and treated as **read-only** — PR comment writes are safely skipped with `comment-status: skipped_fork`.
+- `github-token` is never printed, written to artifacts, passed to scanned sites, or sent to AI prompts.
+
 ## Future Enhancements (Deferred)
 
-- Opt-in PR comment updates (with stable comment IDs, least-privilege permissions, and fork protection).
 - Dedicated CI API-key authentication for higher rate limits.
+- Deployment-provider preview URL auto-discovery (Vercel, Netlify, Cloudflare Pages).

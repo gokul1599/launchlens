@@ -1,13 +1,21 @@
 name: "LaunchLens Hosted Website Quality Scan"
-description: "Audit a website via LaunchLens hosted infrastructure — no Playwright, Chromium, or monorepo checkout required."
+description: "Audit a website via LaunchLens hosted infrastructure — with optional PR Intelligence comparison and quality gates."
 branding:
   icon: "check-circle"
   color: "teal"
 
 inputs:
   target-url:
-    description: "Target website URL to scan (http:// or https://)"
-    required: true
+    description: "Target website URL to scan (single-URL mode; optional when base-url and preview-url are set)"
+    required: false
+  base-url:
+    description: "Base/production website URL for PR Intelligence comparison mode"
+    required: false
+    default: ""
+  preview-url:
+    description: "Pull-request preview website URL for PR Intelligence comparison mode"
+    required: false
+    default: ""
   api-url:
     description: "Hosted LaunchLens API base URL"
     required: false
@@ -48,18 +56,56 @@ inputs:
     description: "Fail the Action if scan outcome is COMPLETED_WITH_WARNINGS"
     required: false
     default: "false"
+  fail-on-regression:
+    description: "PR Intelligence: fail if overall or any assessed category score regresses"
+    required: false
+    default: "false"
+  max-score-drop:
+    description: "PR Intelligence: maximum allowed overall score drop (0-100)"
+    required: false
+    default: ""
+  fail-on-new-critical:
+    description: "PR Intelligence: fail if any new critical finding is introduced"
+    required: false
+    default: "true"
+  fail-on-new-high:
+    description: "PR Intelligence: fail if any new high-severity finding is introduced"
+    required: false
+    default: "false"
+  max-new-high-findings:
+    description: "PR Intelligence: maximum allowed new high-severity findings"
+    required: false
+    default: ""
+  fail-on-unassessed:
+    description: "PR Intelligence: fail if preview overall or category score is unassessed"
+    required: false
+    default: "false"
+  comment-on-pr:
+    description: "PR Intelligence: post/update a single LaunchLens comment on same-repo PRs"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token (pass secrets.GITHUB_TOKEN / github.token) when comment-on-pr is true"
+    required: false
+    default: ""
   ai-summary:
-    description: "Request optional server-side Groq AI executive summary for GITHUB_STEP_SUMMARY"
+    description: "Request optional server-side Groq AI executive summary"
     required: false
     default: "false"
 
 outputs:
   job-id:
-    description: "Hosted LaunchLens scan job ID"
+    description: "Hosted LaunchLens scan job ID (preview job ID in PR mode)"
+  base-job-id:
+    description: "Hosted LaunchLens base scan job ID (PR Intelligence mode)"
+  preview-job-id:
+    description: "Hosted LaunchLens preview scan job ID (PR Intelligence mode)"
   overall-score:
     description: "Overall quality score (0-100) or empty if unassessed"
   accessibility-score:
     description: "Accessibility category score (0-100) or empty if unassessed"
+  score-delta:
+    description: "Overall score delta (preview - base) in PR Intelligence mode"
   outcome:
     description: "Scan outcome (COMPLETED, COMPLETED_WITH_WARNINGS, or FAILED)"
   scoring-version:
@@ -68,6 +114,10 @@ outputs:
     description: "Validated workspace-relative directory containing downloaded reports"
   report-url:
     description: "Safe report URL without capability tokens (empty if unavailable)"
+  gate-passed:
+    description: "Whether the PR quality gate passed (true/false in PR mode)"
+  comment-status:
+    description: "PR comment publish status (created, updated, skipped_*, failed)"
 
 runs:
   using: "node24"

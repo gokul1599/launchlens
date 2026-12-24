@@ -42,6 +42,13 @@ export interface Finding {
   explanation?: string;
   affectedUrl?: string;
   evidence?: string;
+  fingerprint?: string;
+  scope?: "site" | "page";
+  affectedUrls?: string[];
+  affectedPageCount?: number;
+  occurrenceCount?: number;
+  thirdPartyOrigin?: string;
+  duplicatePenaltySuppressed?: boolean;
 }
 
 export interface ScanReportMetadata {

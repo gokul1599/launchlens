@@ -14,11 +14,14 @@ import {
   type ScanReport,
   type Severity,
 } from "../../cli/dist/types.js";
+import { runPrIntelligenceMode } from "./pr-intelligence/runner.ts";
 
 export type ActionExportFormat = "json" | "html" | "pdf";
 
 export interface ActionInputs {
   targetUrl: string;
+  baseUrl?: string;
+  previewUrl?: string;
   apiUrl: string;
   maxPages: number;
   timeoutMs: number;
@@ -29,6 +32,14 @@ export interface ActionInputs {
   failOnScoreBelow?: number;
   failOnA11yBelow?: number;
   failOnIncomplete: boolean;
+  failOnRegression: boolean;
+  maxScoreDrop?: number;
+  failOnNewCritical: boolean;
+  failOnNewHigh: boolean;
+  maxNewHighFindings?: number;
+  failOnUnassessed: boolean;
+  commentOnPr: boolean;
+  githubToken?: string;
   aiSummary: boolean;
 }
 
@@ -95,18 +106,53 @@ export function validateActionInputs(env: Record<string, string | undefined>): A
     return env[upper] ?? env[underscore];
   };
 
+  const rawBaseUrl = (get("base-url") ?? "").trim();
+  const rawPreviewUrl = (get("preview-url") ?? "").trim();
+  const hasPrPair = rawBaseUrl.length > 0 || rawPreviewUrl.length > 0;
+
+  let baseUrl: string | undefined;
+  let previewUrl: string | undefined;
+  if (hasPrPair) {
+    if (!rawBaseUrl || !rawPreviewUrl) {
+      validationError('PR Intelligence mode requires both "base-url" and "preview-url".');
+    }
+    for (const [label, candidate] of [
+      ["base-url", rawBaseUrl],
+      ["preview-url", rawPreviewUrl],
+    ] as const) {
+      let parsed: URL;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        validationError(`Input "${label}" must be a valid http(s) URL.`);
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        validationError(`Input "${label}" must use https:// or http:// protocol.`);
+      }
+      if (label === "base-url") baseUrl = parsed.toString();
+      else previewUrl = parsed.toString();
+    }
+  }
+
   const rawTarget = (get("target-url") ?? "").trim();
-  if (!rawTarget) {
-    validationError('Input "target-url" is required.');
+  if (hasPrPair && rawTarget.length > 0) {
+    validationError(
+      'Conflicting inputs: do not supply "target-url" together with "base-url"/"preview-url".',
+    );
   }
-  let parsedTarget: URL;
-  try {
-    parsedTarget = new URL(rawTarget);
-  } catch {
-    validationError('Input "target-url" must be a valid http(s) URL.');
-  }
-  if (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") {
-    validationError('Input "target-url" must use https:// or http:// protocol.');
+  let parsedTarget: URL | undefined;
+  if (!hasPrPair) {
+    if (!rawTarget) {
+      validationError('Input "target-url" is required (or supply both "base-url" and "preview-url").');
+    }
+    try {
+      parsedTarget = new URL(rawTarget);
+    } catch {
+      validationError('Input "target-url" must be a valid http(s) URL.');
+    }
+    if (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") {
+      validationError('Input "target-url" must use https:// or http:// protocol.');
+    }
   }
 
   const rawApiUrl = (get("api-url") ?? "").trim();
@@ -152,10 +198,25 @@ export function validateActionInputs(env: Record<string, string | undefined>): A
     100,
   );
   const failOnIncomplete = parseBool(get("fail-on-incomplete"), false, "fail-on-incomplete");
+  const failOnRegression = parseBool(get("fail-on-regression"), false, "fail-on-regression");
+  const maxScoreDrop = parseIntInRange(get("max-score-drop"), "max-score-drop", 0, 100);
+  const failOnNewCritical = parseBool(get("fail-on-new-critical"), true, "fail-on-new-critical");
+  const failOnNewHigh = parseBool(get("fail-on-new-high"), false, "fail-on-new-high");
+  const maxNewHighFindings = parseIntInRange(
+    get("max-new-high-findings"),
+    "max-new-high-findings",
+    0,
+    1000,
+  );
+  const failOnUnassessed = parseBool(get("fail-on-unassessed"), false, "fail-on-unassessed");
+  const commentOnPr = parseBool(get("comment-on-pr"), false, "comment-on-pr");
+  const githubToken = (get("github-token") ?? "").trim() || undefined;
   const aiSummary = parseBool(get("ai-summary"), false, "ai-summary");
 
   return {
-    targetUrl: parsedTarget.toString(),
+    targetUrl: parsedTarget ? parsedTarget.toString() : (previewUrl ?? ""),
+    baseUrl,
+    previewUrl,
     apiUrl,
     maxPages,
     timeoutMs,
@@ -166,6 +227,14 @@ export function validateActionInputs(env: Record<string, string | undefined>): A
     failOnScoreBelow,
     failOnA11yBelow,
     failOnIncomplete,
+    failOnRegression,
+    maxScoreDrop,
+    failOnNewCritical,
+    failOnNewHigh,
+    maxNewHighFindings,
+    failOnUnassessed,
+    commentOnPr,
+    githubToken,
     aiSummary,
   };
 }
@@ -409,6 +478,41 @@ export async function runGithubAction(deps?: {
     const msg = err instanceof Error ? err.message : String(err);
     writeStderr(`::error::${msg}\n`);
     return { exitCode: 2, gateFailed: false };
+  }
+
+  if (inputs.baseUrl && inputs.previewUrl) {
+    return runPrIntelligenceMode({
+      inputs: {
+        baseUrl: inputs.baseUrl,
+        previewUrl: inputs.previewUrl,
+        apiUrl: inputs.apiUrl,
+        maxPages: inputs.maxPages,
+        timeoutMs: inputs.timeoutMs,
+        formats: inputs.formats,
+        outputDir: outputPaths,
+        gateConfig: {
+          failOnRegression: inputs.failOnRegression,
+          maxScoreDrop: inputs.maxScoreDrop,
+          failOnNewCritical: inputs.failOnNewCritical,
+          failOnNewHigh: inputs.failOnNewHigh,
+          maxNewHighFindings: inputs.maxNewHighFindings,
+          failOnUnassessed: inputs.failOnUnassessed,
+          failOn: inputs.failOn,
+          failOnScoreBelow: inputs.failOnScoreBelow,
+          failOnA11yBelow: inputs.failOnA11yBelow,
+          failOnIncomplete: inputs.failOnIncomplete,
+        },
+        aiSummary: inputs.aiSummary,
+        commentOnPr: inputs.commentOnPr,
+        githubToken: inputs.githubToken,
+      },
+      env,
+      fetchImpl: deps?.fetchImpl,
+      writeStdout,
+      writeStderr,
+      setOutput,
+      signal: deps?.signal,
+    });
   }
 
   const client = new LaunchLensApiClient({
