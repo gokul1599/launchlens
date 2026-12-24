@@ -14,7 +14,8 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 | `DATABASE_URL` | `VERIFIED` | Present in Vercel Production (Secret) |
 | `VERCEL_SANDBOX_SNAPSHOT_ID` | `VERIFIED` | Present in Vercel Production (Config) |
 | `GROQ_API_KEY`, `AI_PROVIDER`, `AI_ENABLED` | `VERIFIED` | Present in Vercel Production (Secret) |
-| `SENTRY_DSN` | `NOT CONFIGURED` | Absent in Vercel Production |
+| `SENTRY_DSN` | `VERIFIED` | Present in Vercel Production (Secret; value hidden and never accessed) |
+| Production deploy using `SENTRY_DSN` | `VERIFIED` | `dpl_4uDv8M5bndEFcUizk7d6Z98gkVx4` (`Ready`, created after `SENTRY_DSN`) |
 | `CRON_SECRET` | `VERIFIED` | Present in Vercel Production (Secret; value never accessed) |
 | `apps/web/vercel.json` | `VERIFIED` | Deployed on `dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf` (`aa6ace5a9ab8444ede2c448cbdbbb882a5a67f4d`); daily cron `0 4 * * *` |
 | Cron registration (`vercel crons list`) | `VERIFIED` | Registered on `launchlens-dqkbp2spf-projects-b057.vercel.app`, `undeployed: []`, `modified: []` |
@@ -22,7 +23,8 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 | Unauthenticated `GET /api/cron/cleanup` | `VERIFIED` | Returned HTTP `401 Unauthorized` (confirms `CRON_SECRET` is loaded and unauthorized calls rejected) |
 | External `/api/health` uptime monitor | `NOT CONFIGURED` | No monitor configured in-repo |
 | Neon non-destructive restore drill | `NOT TESTED` | Runbook exists; drill not yet executed |
-| Sentry live event delivery | `NOT TESTED` | Code verified via unit tests; no live DSN configured |
+| Sentry synthetic event transport | `BLOCKED` | `vercel env run` cannot pull `Secret`-typed Production env vars (`SENTRY_DSN`) to a local machine |
+| Sentry dashboard event visibility | `NOT TESTED` | No synthetic event was delivered; requires owner-side verification |
 | First scheduled execution | `NOT YET VERIFIED` | Next window: `2026-12-25` `04:00 UTC` (`09:30 IST`; up to `04:59 UTC` on Hobby plan) |
 | Retention cleanup live execution | `AWAITING FIRST SCHEDULED EXECUTION` | No manual cleanup executed against production |
 
@@ -38,7 +40,10 @@ Inspected via read-only `vercel env ls production` metadata (values never access
   - Drops `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Cron-Secret`, and `Proxy-Authorization` headers.
   - 3-second timeout; non-2xx and network failures fail silently (`{ sent: false }`).
   - Wired into `apps/web/src/instrumentation.ts` (`onRequestError`), `apps/web/src/app/api/scans/route.ts`, `apps/web/src/lib/sandbox-runner.ts`, and `apps/web/src/app/api/cron/cleanup/route.ts`.
-- **Event delivery:** `NOT TESTED` (`SENTRY_DSN` is `NOT CONFIGURED` in Production).
+- **Production `SENTRY_DSN`:** `VERIFIED` (present in Vercel Production as `Secret`; value never accessed).
+- **Production deployment with `SENTRY_DSN`:** `VERIFIED` — `dpl_4uDv8M5bndEFcUizk7d6Z98gkVx4` (`https://launchlens-4ygsp3x3h-projects-b057.vercel.app`, `target: production`, `status: Ready`, created after `SENTRY_DSN`).
+- **Synthetic event transport:** `BLOCKED` — `vercel env run -e production` intentionally blocks pulling `Secret`-typed Production variables to a local machine (`dsnPresent: false`, zero network request sent).
+- **Dashboard event visibility:** `NOT TESTED` (no event sent; owner can verify using a local non-production DSN or the first real captured production exception).
 
 ### B. Scheduled Retention Cleanup (`CRON_SECRET`)
 - **Code verification:** `VERIFIED`
@@ -137,7 +142,7 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 
 ## 5. Final Production Activation Sign-Off Checklist
 
-- [ ] `SENTRY_DSN` added in Vercel Production and one scrubbed test event verified.
+- [ ] `SENTRY_DSN` added in Vercel Production (`VERIFIED`: present & deployed on `dpl_4uDv8M5bndEFcUizk7d6Z98gkVx4`) and one scrubbed event verified in Sentry dashboard (`NOT TESTED`).
 - [x] `CRON_SECRET` added in Vercel Production (presence verified via read-only metadata).
 - [x] `apps/web/vercel.json` merged & deployed to Production (`dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf`, `enabled: true`).
 - [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200` (`AWAITING FIRST SCHEDULED EXECUTION`; unauthenticated call verified `401`).
