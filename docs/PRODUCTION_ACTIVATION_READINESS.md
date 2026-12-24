@@ -15,12 +15,12 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 | `VERCEL_SANDBOX_SNAPSHOT_ID` | `VERIFIED` | Present in Vercel Production (Config) |
 | `GROQ_API_KEY`, `AI_PROVIDER`, `AI_ENABLED` | `VERIFIED` | Present in Vercel Production (Secret) |
 | `SENTRY_DSN` | `NOT CONFIGURED` | Absent in Vercel Production |
-| `CRON_SECRET` | `NOT CONFIGURED` | Absent in Vercel Production |
-| `vercel.json` / `apps/web/vercel.json` | `NOT CONFIGURED` | Neither file exists; no cron schedule is active |
+| `CRON_SECRET` | `VERIFIED` | Present in Vercel Production (Secret; value never accessed) |
+| `apps/web/vercel.json` | `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT` | Daily cron `0 4 * * *` (04:00 UTC / 09:30 IST) → `/api/cron/cleanup` |
 | External `/api/health` uptime monitor | `NOT CONFIGURED` | No monitor configured in-repo |
 | Neon non-destructive restore drill | `NOT TESTED` | Runbook exists; drill not yet executed |
 | Sentry live event delivery | `NOT TESTED` | Code verified via unit tests; no live DSN configured |
-| Retention cleanup live execution | `BLOCKED` | Blocked on `CRON_SECRET` + `vercel.json` activation |
+| Retention cleanup live execution | `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT` | No cleanup has been manually executed; activates after merge & deploy |
 
 ---
 
@@ -42,7 +42,15 @@ Inspected via read-only `vercel env ls production` metadata (values never access
   - Rejects `?secret=` / `?token=` query params with `401`.
   - `verifyCronBearerToken()` (`apps/web/src/lib/cron-auth.ts`) fails closed with `503` when `CRON_SECRET` is missing/blank and uses `crypto.timingSafeEqual` for `401` rejections.
   - `runRetentionCleanup()` (`packages/database/src/repository.ts`) executes bounded batches (`maxScanBatch: 100`, `maxRateLimitBatch: 500`, `rateLimitRetentionHours: 24`), returns aggregate counts only, and is idempotent.
-- **Schedule status:** `BLOCKED` (`CRON_SECRET` is `NOT CONFIGURED`; no `vercel.json` committed).
+- **Schedule status:** `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT`
+  - **Config file:** `apps/web/vercel.json` (matches verified Vercel Root Directory `apps/web`).
+  - **Endpoint:** `GET /api/cron/cleanup` (Production deployments only; sends `Authorization: Bearer <CRON_SECRET>`).
+  - **Schedule:** `0 4 * * *` — once daily at **04:00 UTC / 09:30 IST**.
+  - **CRON_SECRET:** `VERIFIED` present in Vercel Production (value never accessed).
+  - **No manual execution:** Retention cleanup has **not** been manually executed against production.
+  - **How to verify first scheduled run:** After merge & Production deploy, inspect Vercel Function logs (or Dashboard → Cron Jobs) for the first `04:00 UTC` (`09:30 IST`) invocation returning HTTP `200` with aggregate counts (`expiredScansDeleted`, `rateLimitsDeleted`, `durationMs`, `hasMoreScans`, `hasMoreRateLimits`).
+  - **Failure investigation:** `503` indicates `CRON_SECRET` missing/blank; `401` indicates Bearer mismatch or query-param secret attempt; `500` indicates DB/runtime error (check Vercel logs).
+  - **Rollback:** Remove the `crons` entry from `apps/web/vercel.json` (or delete `apps/web/vercel.json`) and redeploy Production to pause the schedule immediately.
 
 ### C. Health & Uptime Monitoring (`/api/health`)
 - **Code verification:** `VERIFIED`
@@ -122,7 +130,8 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 ## 5. Final Production Activation Sign-Off Checklist
 
 - [ ] `SENTRY_DSN` added in Vercel Production and one scrubbed test event verified.
-- [ ] `CRON_SECRET` added in Vercel Production and `apps/web/vercel.json` merged.
+- [x] `CRON_SECRET` added in Vercel Production (presence verified via read-only metadata).
+- [ ] `apps/web/vercel.json` merged & deployed to Production (`IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT`).
 - [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200`; unauthenticated call returned HTTP `401`.
 - [ ] External uptime monitor active on `/api/health` (60s interval, 2-fail alert).
 - [ ] Non-destructive Neon restore drill completed and measured RTO recorded.
