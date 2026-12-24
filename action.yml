@@ -1,8 +1,9 @@
 name: "LaunchLens Hosted Website Quality Scan"
 description: "Audit a website via LaunchLens hosted infrastructure — with optional PR Intelligence comparison and quality gates."
+author: "LaunchLens Contributors"
 branding:
   icon: "check-circle"
-  color: "teal"
+  color: "blue"
 
 inputs:
   target-url:
