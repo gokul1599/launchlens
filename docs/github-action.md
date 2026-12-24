@@ -7,7 +7,7 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **No Groq, Vercel, or database credentials required on the runner**
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
-> **Release Reference Note:** Once `v1.0.0` and the rolling major tag `v1` are approved and pushed, use `uses: gokul1599/launchlens@v1` for normal adoption or pin an immutable commit SHA (`uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f`) for strict supply-chain security. This Action is not yet published on the GitHub Marketplace.
+> **Release:** `v1.0.0` and the rolling major tag `v1` are published and both resolve to release commit `d8601baa4a62c81f23e7d153aacffc7f279838c5`. Use `uses: gokul1599/launchlens@v1` for normal adoption, or pin the immutable release commit shown below for strict supply-chain security. This Action is not yet published on the GitHub Marketplace.
 
 ## Minimal Workflow (`@v1`)
 
@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@v1 # Pending v1 release tag; or pin an immutable SHA below
+        uses: gokul1599/launchlens@v1 # stable major-version tag
         with:
           target-url: "https://example.com/"
           max-pages: "3"
@@ -49,7 +49,7 @@ jobs:
 ```yaml
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f # v1.0.0 candidate
+        uses: gokul1599/launchlens@d8601baa4a62c81f23e7d153aacffc7f279838c5 # immutable v1.0.0 release commit
         with:
           target-url: "https://example.com/"
           max-pages: "3"
