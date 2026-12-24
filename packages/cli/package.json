@@ -5,10 +5,45 @@
   "description": "LaunchLens CLI — Scan websites for performance, accessibility, SEO, broken links, mobile, and security.",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "bin": {
     "launchlens": "./dist/index.js"
   },
   "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "launchlens",
+    "website-audit",
+    "lighthouse",
+    "accessibility",
+    "seo",
+    "security",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gokul1599/launchlens.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/gokul1599/launchlens#readme",
+  "bugs": {
+    "url": "https://github.com/gokul1599/launchlens/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit"

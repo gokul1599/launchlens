@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
@@ -22,6 +22,22 @@ import {
   LaunchLensApiError,
   redactToken,
 } from "./api-client.js";
+import {
+  loadConfigFile,
+  type CliOutputFormat,
+} from "./config.js";
+import {
+  buildMarkdownSummary,
+  formatReportSummary,
+  formatTableReport,
+  getServerScoringVersion,
+  parseFormats,
+  resolveOutputPath,
+  shouldUseColor,
+  writeOutputFileSafely,
+} from "./output.js";
+
+export { buildMarkdownSummary, formatReportSummary, getServerScoringVersion };
 
 const CLI_VERSION = "0.1.0";
 
@@ -86,68 +102,6 @@ function parseScoreOption(raw: string | undefined, flagName: string): number | u
   return num;
 }
 
-function resolveOutputPath(
-  output: string,
-  fmt: "json" | "html" | "pdf",
-  baseName: string,
-  singleFormat: boolean,
-): string {
-  if (!output || output.includes("\0")) {
-    throw new LaunchLensApiError("Invalid --output path.", "validation");
-  }
-  const ext = path.extname(output).toLowerCase();
-  if (singleFormat && (ext === ".json" || ext === ".html" || ext === ".pdf")) {
-    return path.resolve(output);
-  }
-  return path.join(path.resolve(output), `${baseName}.${fmt}`);
-}
-
-export function getServerScoringVersion(report: ScanReport): string | null {
-  const raw = report.metadata?.scoringVersion;
-  if (typeof raw === "string" && raw.trim().length > 0) {
-    return raw.trim();
-  }
-  return null;
-}
-
-export function buildMarkdownSummary(report: ScanReport): string {
-  const serverScoringVersion = getServerScoringVersion(report) ?? "unavailable";
-  const lines = [
-    `## LaunchLens Quality Report`,
-    `- **Target:** ${report.normalizedUrl}`,
-    `- **Overall Score:** ${report.overallScore !== null ? `${report.overallScore}/100` : "Unassessed"}`,
-    `- **Server scoring version:** ${serverScoringVersion}`,
-    `- **Pages Scanned:** ${report.summary.pagesScanned}`,
-    `- **Total Findings:** ${report.summary.totalFindings} (Critical: ${report.summary.findingCounts.critical}, High: ${report.summary.findingCounts.high}, Medium: ${report.summary.findingCounts.medium}, Low: ${report.summary.findingCounts.low})`,
-    "",
-    "| Category | Score | Critical | High | Medium | Low |",
-    "| --- | --- | ---: | ---: | ---: | ---: |",
-    ...report.categoryScores.map(
-      (c) =>
-        `| ${c.category} | ${c.assessed && c.score !== null ? `${c.score}/100` : "Unassessed"} | ${c.findingCounts.critical} | ${c.findingCounts.high} | ${c.findingCounts.medium} | ${c.findingCounts.low} |`,
-    ),
-    "",
-  ];
-  return lines.join("\n");
-}
-
-export function formatReportSummary(report: ScanReport, isRemote = false): string {
-  const serverScoringVersion = getServerScoringVersion(report);
-  const versionLine = isRemote
-    ? `Server scoring version: ${serverScoringVersion ?? "unavailable"}`
-    : `Scoring Version: ${serverScoringVersion ?? "unavailable"}`;
-
-  return [
-    "",
-    `Overall Score: ${report.overallScore !== null ? `${report.overallScore}/100` : "Unassessed"}`,
-    versionLine,
-    `Pages Scanned: ${report.summary.pagesScanned}`,
-    `Total Findings: ${report.summary.totalFindings}`,
-    `Severity Breakdown: Critical=${report.summary.findingCounts.critical}, High=${report.summary.findingCounts.high}, Medium=${report.summary.findingCounts.medium}, Low=${report.summary.findingCounts.low}, Info=${report.summary.findingCounts.info}`,
-    "",
-  ].join("\n");
-}
-
 function printReportSummary(
   report: ScanReport,
   stream: NodeJS.WriteStream = process.stdout,
@@ -165,18 +119,22 @@ program
 
 program
   .command("version")
-  .description("Display CLI version and bundled scoring compatibility version")
+  .description("Display CLI version, compatibility info, and runtime details")
   .action(() => {
     console.log(`LaunchLens CLI v${CLI_VERSION}`);
     console.log(`Bundled Scoring Compatibility Version: ${SCORING_VERSION}`);
+    console.log(`Default Hosted API URL: ${DEFAULT_API_BASE_URL}`);
+    console.log(`Node.js Version: ${process.version}`);
   });
 
-program
+const scanCommand = program
   .command("scan")
   .argument("<url>", "Website URL to scan")
+  .option("--config <path>", "Path to launchlens.config.json")
   .option("--remote", "Run scan using the hosted LaunchLens API", false)
-  .option("--format <formats>", "Output format(s): json, html, pdf", "json")
-  .option("--output <path>", "Output file path (single format) or directory", "./reports")
+  .option("--format <formats>", "Output format(s): table, json, html, pdf", "json")
+  .option("--output <path>", "Output file path (single format), directory, or '-' for stdout", "./reports")
+  .option("--force", "Overwrite existing output files", false)
   .option("--pages <n>", "Alias for --max-pages")
   .option("--max-pages <n>", "Maximum internal pages to scan", "5")
   .option("--wait", "Wait for remote scan completion", true)
@@ -197,9 +155,11 @@ program
     async (
       url: string,
       opts: {
+        config?: string;
         remote: boolean;
         format: string;
         output: string;
+        force: boolean;
         pages?: string;
         maxPages: string;
         wait: boolean;
@@ -215,31 +175,97 @@ program
         verbose: boolean;
       },
     ) => {
-      const rawPages = opts.pages ?? opts.maxPages;
+      const src = (name: string) => scanCommand.getOptionValueSource(name);
+
+      let fileConfig;
+      try {
+        const loaded = await loadConfigFile({ explicitPath: opts.config });
+        fileConfig = loaded.config;
+        if (opts.verbose && loaded.sourcePath) {
+          process.stderr.write(`Loaded configuration from: ${loaded.sourcePath}\n`);
+        }
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 2;
+        return;
+      }
+
+      // Precedence: CLI arguments > environment variables > config file > defaults
+      const isRemote =
+        src("remote") === "cli"
+          ? opts.remote
+          : fileConfig.mode !== undefined
+            ? fileConfig.mode === "remote"
+            : false;
+
+      const rawPages =
+        src("pages") === "cli" && opts.pages !== undefined
+          ? opts.pages
+          : src("maxPages") === "cli"
+            ? opts.maxPages
+            : fileConfig.maxPages !== undefined
+              ? String(fileConfig.maxPages)
+              : opts.maxPages;
+
       if (!/^\d+$/.test(rawPages.trim())) {
         console.error(`Invalid page count "${rawPages}". Expected a positive integer.`);
         process.exitCode = 2;
         return;
       }
-      const maxPages = Math.max(1, Math.min(20, Number.parseInt(rawPages, 10)));
-      if (!/^\d+$/.test(opts.timeout.trim())) {
-        console.error(`Invalid --timeout value "${opts.timeout}". Expected milliseconds.`);
+      const parsedPages = Number.parseInt(rawPages, 10);
+      if (parsedPages < 1) {
+        console.error(`Invalid page count "${rawPages}". Expected a positive integer.`);
         process.exitCode = 2;
         return;
       }
-      const timeoutMs = Math.max(5000, Number.parseInt(opts.timeout, 10));
-      const formats = opts.format
-        .split(",")
-        .map((s) => s.trim().toLowerCase())
-        .filter((s): s is "json" | "html" | "pdf" => s === "json" || s === "html" || s === "pdf");
-      const effectiveFormats: Array<"json" | "html" | "pdf"> =
-        formats.length > 0 ? formats : ["json"];
+      const maxPages = Math.min(20, parsedPages);
+
+      const rawTimeout =
+        src("timeout") === "cli"
+          ? opts.timeout
+          : fileConfig.timeout !== undefined
+            ? String(fileConfig.timeout)
+            : opts.timeout;
+      if (!/^\d+$/.test(rawTimeout.trim())) {
+        console.error(`Invalid --timeout value "${rawTimeout}". Expected milliseconds.`);
+        process.exitCode = 2;
+        return;
+      }
+      const timeoutMs = Math.max(5000, Number.parseInt(rawTimeout, 10));
+
+      let effectiveFormats: CliOutputFormat[];
+      try {
+        effectiveFormats =
+          src("format") === "cli"
+            ? parseFormats(opts.format)
+            : fileConfig.formats !== undefined
+              ? fileConfig.formats
+              : parseFormats(opts.format);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 2;
+        return;
+      }
+
+      const outputTarget =
+        src("output") === "cli" ? opts.output : fileConfig.output ?? opts.output;
+      const isStdoutMode = outputTarget.trim() === "-";
+      if (isStdoutMode && (effectiveFormats.length !== 1 || (effectiveFormats[0] !== "json" && effectiveFormats[0] !== "table"))) {
+        console.error('Output "-" (stdout) is supported only for single format "json" or "table".');
+        process.exitCode = 2;
+        return;
+      }
+      const stdoutJsonOnly = isStdoutMode && effectiveFormats[0] === "json";
+
+      const aiSummary =
+        src("aiSummary") === "cli" ? opts.aiSummary : fileConfig.aiSummary ?? opts.aiSummary;
 
       let failThreshold: Severity | undefined;
-      if (opts.failOn) {
-        const parsed = SeveritySchema.safeParse(opts.failOn.toLowerCase());
+      const rawFailOn = src("failOn") === "cli" ? opts.failOn : fileConfig.failOn;
+      if (rawFailOn) {
+        const parsed = SeveritySchema.safeParse(rawFailOn.toLowerCase());
         if (!parsed.success) {
-          console.error(`Invalid --fail-on severity "${opts.failOn}".`);
+          console.error(`Invalid --fail-on severity "${rawFailOn}".`);
           process.exitCode = 2;
           return;
         }
@@ -250,9 +276,18 @@ program
       try {
         gates = {
           failOn: failThreshold,
-          failOnScoreBelow: parseScoreOption(opts.failOnScoreBelow, "--fail-on-score-below"),
-          failOnA11yBelow: parseScoreOption(opts.failOnA11yBelow, "--fail-on-a11y-below"),
-          failOnIncomplete: opts.failOnIncomplete,
+          failOnScoreBelow:
+            src("failOnScoreBelow") === "cli"
+              ? parseScoreOption(opts.failOnScoreBelow, "--fail-on-score-below")
+              : fileConfig.failOnScoreBelow,
+          failOnA11yBelow:
+            src("failOnA11yBelow") === "cli"
+              ? parseScoreOption(opts.failOnA11yBelow, "--fail-on-a11y-below")
+              : fileConfig.failOnA11yBelow,
+          failOnIncomplete:
+            src("failOnIncomplete") === "cli"
+              ? opts.failOnIncomplete
+              : fileConfig.failOnIncomplete ?? opts.failOnIncomplete,
         };
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));
@@ -260,8 +295,10 @@ program
         return;
       }
 
-      if (opts.remote) {
-        const apiUrl = process.env.LAUNCHLENS_API_URL ?? DEFAULT_API_BASE_URL;
+      const apiUrl =
+        process.env.LAUNCHLENS_API_URL ?? fileConfig.apiUrl ?? DEFAULT_API_BASE_URL;
+
+      if (isRemote) {
         const client = new LaunchLensApiClient({ baseUrl: apiUrl });
         const ac = new AbortController();
         let createdJobId: string | undefined;
@@ -335,28 +372,65 @@ program
           const slug = new URL(report.normalizedUrl).hostname.replace(/[^a-z0-9.-]/gi, "_");
           const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
           const baseName = `launchlens-${slug}-${timestamp}`;
+          let printedTable = false;
 
           for (const fmt of effectiveFormats) {
+            if (isStdoutMode) {
+              if (fmt === "json") {
+                const artifact = await client.downloadExport(
+                  created.jobId,
+                  created.accessToken,
+                  "json",
+                  ac.signal,
+                );
+                process.stdout.write(`${new TextDecoder().decode(artifact).trimEnd()}\n`);
+              } else if (fmt === "table") {
+                process.stdout.write(
+                  formatTableReport(report, { isRemote: true, useColor: shouldUseColor() }),
+                );
+                printedTable = true;
+              }
+              continue;
+            }
+
+            if (fmt === "table") {
+              const tableStr = formatTableReport(report, {
+                isRemote: true,
+                useColor: shouldUseColor(),
+              });
+              if (src("output") === "cli" && effectiveFormats.length === 1 && path.extname(outputTarget).toLowerCase() === ".txt") {
+                const outPath = resolveOutputPath(outputTarget, "table", baseName, true);
+                const plainTable = formatTableReport(report, { isRemote: true, useColor: false });
+                await writeOutputFileSafely(outPath, plainTable, { force: opts.force });
+                process.stderr.write(`Saved TABLE report: ${outPath}\n`);
+              } else {
+                process.stdout.write(tableStr);
+                printedTable = true;
+              }
+              continue;
+            }
+
             const outPath = resolveOutputPath(
-              opts.output,
+              outputTarget,
               fmt,
               baseName,
               effectiveFormats.length === 1,
             );
-            await mkdir(path.dirname(outPath), { recursive: true });
             const artifact = await client.downloadExport(
               created.jobId,
               created.accessToken,
               fmt,
               ac.signal,
             );
-            await writeFile(outPath, artifact);
+            await writeOutputFileSafely(outPath, artifact, { force: opts.force });
             process.stderr.write(`Saved ${fmt.toUpperCase()} report: ${outPath}\n`);
           }
 
-          printReportSummary(report, process.stdout, true);
+          if (!stdoutJsonOnly && !printedTable) {
+            printReportSummary(report, process.stdout, true);
+          }
 
-          if (opts.aiSummary) {
+          if (aiSummary && !stdoutJsonOnly) {
             try {
               const aiRes = await client.requestExecutiveSummary(
                 created.jobId,
@@ -417,8 +491,11 @@ program
         }
       }
 
-      // Existing local scanner mode (unchanged default behavior)
-      console.log(`LaunchLens scanning ${url} (maxPages=${maxPages}, timeout=${timeoutMs}ms)...`);
+      // Local scanner mode
+      const progressOut = stdoutJsonOnly ? process.stderr : process.stdout;
+      progressOut.write(
+        `LaunchLens scanning ${url} (maxPages=${maxPages}, timeout=${timeoutMs}ms)...\n`,
+      );
 
       const report = await runWebsiteScan({
         url,
@@ -430,7 +507,7 @@ program
         },
         onProgress: (ev) => {
           if (opts.verbose) {
-            console.log(`[${ev.stage}] ${ev.message}`);
+            progressOut.write(`[${ev.stage}] ${ev.message}\n`);
           }
         },
       });
@@ -438,36 +515,76 @@ program
       const slug = new URL(report.normalizedUrl).hostname.replace(/[^a-z0-9.-]/gi, "_");
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
       const baseName = `launchlens-${slug}-${timestamp}`;
+      let printedTable = false;
 
-      for (const fmt of effectiveFormats) {
-        const outPath = resolveOutputPath(
-          opts.output,
-          fmt,
-          baseName,
-          effectiveFormats.length === 1,
-        );
-        await mkdir(path.dirname(outPath), { recursive: true });
-        if (fmt === "json") {
-          await writeFile(outPath, generateJsonReport(report), "utf8");
-          console.log(`Saved JSON report: ${outPath}`);
-        } else if (fmt === "html") {
-          await writeFile(outPath, generateHtmlReport(report), "utf8");
-          console.log(`Saved HTML report: ${outPath}`);
-        } else if (fmt === "pdf") {
-          const pdfBuf = await generatePdfReport(report);
-          await writeFile(outPath, pdfBuf);
-          console.log(`Saved PDF report: ${outPath}`);
+      try {
+        for (const fmt of effectiveFormats) {
+          if (isStdoutMode) {
+            if (fmt === "json") {
+              process.stdout.write(`${generateJsonReport(report).trimEnd()}\n`);
+            } else if (fmt === "table") {
+              process.stdout.write(
+                formatTableReport(report, { isRemote: false, useColor: shouldUseColor() }),
+              );
+              printedTable = true;
+            }
+            continue;
+          }
+
+          if (fmt === "table") {
+            const tableStr = formatTableReport(report, {
+              isRemote: false,
+              useColor: shouldUseColor(),
+            });
+            if (src("output") === "cli" && effectiveFormats.length === 1 && path.extname(outputTarget).toLowerCase() === ".txt") {
+              const outPath = resolveOutputPath(outputTarget, "table", baseName, true);
+              const plainTable = formatTableReport(report, { isRemote: false, useColor: false });
+              await writeOutputFileSafely(outPath, plainTable, { force: opts.force });
+              console.log(`Saved TABLE report: ${outPath}`);
+            } else {
+              process.stdout.write(tableStr);
+              printedTable = true;
+            }
+            continue;
+          }
+
+          const outPath = resolveOutputPath(
+            outputTarget,
+            fmt,
+            baseName,
+            effectiveFormats.length === 1,
+          );
+          if (fmt === "json") {
+            await writeOutputFileSafely(outPath, generateJsonReport(report), { force: opts.force });
+            console.log(`Saved JSON report: ${outPath}`);
+          } else if (fmt === "html") {
+            await writeOutputFileSafely(outPath, generateHtmlReport(report), { force: opts.force });
+            console.log(`Saved HTML report: ${outPath}`);
+          } else if (fmt === "pdf") {
+            const pdfBuf = await generatePdfReport(report);
+            await writeOutputFileSafely(outPath, pdfBuf, { force: opts.force });
+            console.log(`Saved PDF report: ${outPath}`);
+          }
         }
+      } catch (err) {
+        if (err instanceof LaunchLensApiError) {
+          console.error(err.message);
+          process.exitCode = 2;
+          return;
+        }
+        throw err;
       }
 
-      printReportSummary(report, process.stdout);
+      if (!stdoutJsonOnly && !printedTable) {
+        printReportSummary(report, process.stdout, false);
+      }
 
       if (opts.summary) {
         await writeFile(opts.summary, buildMarkdownSummary(report), {
           encoding: "utf8",
           flag: "a",
         });
-        console.log(`Appended Markdown summary: ${opts.summary}`);
+        progressOut.write(`Appended Markdown summary: ${opts.summary}\n`);
       }
 
       const gateFailures = evaluateQualityGates(report, gates);
