@@ -136,7 +136,7 @@ jobs:
     steps:
       - name: Run LaunchLens PR Intelligence
         id: launchlens
-        uses: gokul1599/launchlens@v1 # Pending v1.1.0 tag; use feature branch SHA during testing
+        uses: gokul1599/launchlens@4e5c30c16ca1658729bfc47589d3fe06df1f5fe6 # immutable merged PR Intelligence implementation; switch to @v1 after v1.1.0 release
         with:
           base-url: "https://example.com/"
           preview-url: "https://preview.example.com/"
