@@ -22,7 +22,9 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 | Cron enabled | `VERIFIED` | `enabled: true` in Vercel Cron registry |
 | Unauthenticated `GET /api/cron/cleanup` | `VERIFIED` | Returned HTTP `401 Unauthorized` (confirms `CRON_SECRET` is loaded and unauthorized calls rejected) |
 | External `/api/health` uptime monitor | `NOT CONFIGURED` | No monitor configured in-repo |
-| Neon non-destructive restore drill | `NOT TESTED` | Runbook exists; drill not yet executed |
+| Neon non-destructive restore drill | `ISOLATED_DB_DRILL_VERIFIED` | Wave 1C.1 (`2026-12-24`): `restore-drill-20261224` (`br-dawn-breeze-bi5c9x4s`) created from `production-vercel`, validated read-only (`parent_lsn: 0/240D3D8`, `parent_timestamp: 2026-12-24T11:46:19Z`), and deleted; `COMPARISON_NOT_AVAILABLE` for exact row-count parity |
+| Application RTO (end-to-end) | `NOT_TESTED` | Isolated DB branch validation (`~55s`) does not test switching live app traffic to a restored branch |
+| Database RPO compliance | `FAIL — 6-hour PITR retention versus 24-hour target` | Neon Free plan `history_retention_seconds: 21600` (6h), `0` manual snapshots, no snapshot schedule, no offsite backups |
 | Sentry synthetic event transport | `BLOCKED` | `vercel env run` cannot pull `Secret`-typed Production env vars (`SENTRY_DSN`) to a local machine |
 | Sentry dashboard event visibility | `NOT TESTED` | No synthetic event was delivered; requires owner-side verification |
 | First scheduled execution | `NOT YET VERIFIED` | Next window: `2026-12-25` `04:00 UTC` (`09:30 IST`; up to `04:59 UTC` on Hobby plan) |
@@ -74,7 +76,17 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 
 ### D. Neon Database Backup & Restore
 - **Runbook verification:** `VERIFIED` (`docs/NEON_RESTORE_DRILL_RUNBOOK.md`).
-- **Restore drill execution:** `NOT TESTED` (`REQUIRES MANUAL ACTION` in Neon Console — do not restore over `production-vercel`).
+- **Isolated DB restore drill:** `ISOLATED_DB_DRILL_VERIFIED` (`RESTORE_DRILL_SUCCESS` in Wave 1C.1 on `2026-12-24` — temporary branch `restore-drill-20261224` / `br-dawn-breeze-bi5c9x4s` validated read-only across all 6 tables, FKs, indexes, aggregate counts, and 21 `scan_reports` JSONB types, then deleted while `production-vercel` remained unchanged).
+  - Requested `parent_timestamp: 2026-12-24T16:00:00Z`; Neon returned `parent_lsn: 0/240D3D8` and described branch `parent_timestamp: 2026-12-24T11:46:19Z` (no independent WAL comparison verified zero writes in the gap).
+- **Application RTO:** `NOT_TESTED` (isolated DB validation took `~55s`, which does not prove end-to-end application recovery).
+- **RPO:** `FAIL — 6-hour PITR retention versus 24-hour target`.
+- **Open recovery blockers (not implemented):**
+  - 24-hour recovery coverage not achieved (Neon Free plan `history_retention_seconds: 21600` / 6 hours).
+  - No scheduled snapshot or external offsite backup currently configured (`0` manual snapshots, empty schedule).
+  - Production branch protection disabled (`production-vercel` `protected: false`; requires paid Neon plan).
+  - Dedicated least-privilege read-only Postgres role missing (only `neondb_owner` exists).
+  - Exact row-count parity not established (`COMPARISON_NOT_AVAILABLE` — no exact-LSN source baseline).
+  - End-to-end application RTO not tested.
 
 ---
 
@@ -147,5 +159,9 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 - [x] `apps/web/vercel.json` merged & deployed to Production (`dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf`, `enabled: true`).
 - [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200` (`AWAITING FIRST SCHEDULED EXECUTION`; unauthenticated call verified `401`).
 - [ ] External uptime monitor active on `/api/health` (60s interval, 2-fail alert).
-- [ ] Non-destructive Neon restore drill completed and measured RTO recorded.
-- [ ] Temporary Neon drill branch deleted.
+- [x] Non-destructive isolated Neon DB restore drill completed (`ISOLATED_DB_DRILL_VERIFIED`; `~55s` branch validation; exact row-count parity `COMPARISON_NOT_AVAILABLE`).
+- [x] Temporary Neon drill branch deleted (`br-dawn-breeze-bi5c9x4s`).
+- [ ] Database RPO target (`<= 24h`) achieved (`FAIL` — currently 6h Neon Free PITR, `0` snapshots, no offsite backups).
+- [ ] Production branch protection enabled on `production-vercel` (`protected: false`; paid plan required).
+- [ ] Dedicated least-privilege read-only role provisioned (only `neondb_owner` exists).
+- [ ] End-to-end application RTO tested (`NOT_TESTED`).
