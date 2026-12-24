@@ -41,8 +41,8 @@ for var in \
   require_env "${var}"
 done
 
-if [[ ! "${BACKUP_AGE_RECIPIENT}" =~ ^age1[0-9a-z]+$ ]]; then
-  echo "ERROR: BACKUP_AGE_RECIPIENT must be a valid age public recipient (age1...)." >&2
+if [[ ! "${BACKUP_AGE_RECIPIENT}" =~ ^age1pq1[0-9a-z]+$ ]]; then
+  echo "ERROR: BACKUP_AGE_RECIPIENT must be a valid post-quantum age recipient (age1pq1...); legacy X25519 recipients are rejected." >&2
   exit 1
 fi
 

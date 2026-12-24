@@ -64,19 +64,20 @@ jobs:
             exit 1
           fi
 
-      - name: Install PostgreSQL 18 client tools and age
+      - name: Install PostgreSQL 18 client tools and pinned age v1.4.0
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg lsb-release age
+          sudo apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg lsb-release tar
           sudo install -d /usr/share/postgresql-common/pgdg
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/postgresql.gpg
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends postgresql-client-18
+          sudo bash scripts/ops/install-age.sh
           /usr/lib/postgresql/18/bin/pg_dump --version
-          age --version
+          /usr/local/bin/age --version
           aws --version
 
       - name: Run encrypted backup to Cloudflare R2

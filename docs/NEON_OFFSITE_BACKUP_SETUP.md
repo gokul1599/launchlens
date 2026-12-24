@@ -57,15 +57,34 @@ flowchart LR
 
 ## 4. Required Owner Provisioning Steps (One-Time Setup)
 
-### Step A — Generate `age` Keypair (Offline, Owner Machine)
+### Step A — Install Pinned `age v1.4.0` & Generate Post-Quantum Keypair (Offline, Owner Machine)
 
-```bash
-age-keygen -o launchlens-backup.key
+**Required version:** official `age` **`v1.4.0`** (CI and the backup workflow pin `v1.4.0` via `scripts/ops/install-age.sh` with verified SHA-256 `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` for `age-v1.4.0-linux-amd64.tar.gz`).
+
+**Windows installation & verification (PowerShell):**
+
+```powershell
+# Download official release archive:
+# https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip
+# Verify SHA-256 matches official release digest:
+(Get-FileHash .\age-v1.4.0-windows-amd64.zip -Algorithm SHA256).Hash.ToLower()
+# Expected: 127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f
+
+# Extract age.exe, age-keygen.exe, and age-plugin-pq.exe to a directory on PATH, then verify:
+age --version          # Expected: v1.4.0
+age-keygen --version   # Expected: v1.4.0
 ```
 
-- Store `launchlens-backup.key` **offline** (password manager / encrypted hardware backup).
-- **Never** commit `launchlens-backup.key` to Git, GitHub Secrets, GitHub Variables, or R2.
-- Copy only the public recipient (`age1...`) for GitHub variable `BACKUP_AGE_RECIPIENT`.
+**Generate the post-quantum keypair offline:**
+
+```bash
+age-keygen -pq -o launchlens-backup.key
+```
+
+- **Private identity format:** `AGE-SECRET-KEY-PQ-1...` — store `launchlens-backup.key` **strictly offline** (password manager / encrypted hardware backup).
+- **Never** paste, upload, email, or commit `launchlens-backup.key` to Git, GitHub Secrets, GitHub Variables, chat, or R2.
+- **Public recipient format:** `age1pq1...` — copy **only** the public recipient line into GitHub variable `BACKUP_AGE_RECIPIENT`.
+- Legacy X25519-only (`age1...` without `pq1`) recipients are **rejected** by `scripts/ops/backup-neon-to-r2.sh`.
 
 ### Step B — Provision Least-Privilege Read-Only Role on Neon (`production-vercel`)
 
