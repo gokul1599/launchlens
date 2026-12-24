@@ -526,16 +526,23 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
 });
 
 describe("Neon offsite backup GitHub Actions workflow", () => {
-  it("enforces scheduling, activation gate, pinned age v1.4.0, least privilege, SHA pinning, and no plaintext artifacts", () => {
+  it("enforces scheduling, one-time manual authorization gate, pinned age v1.4.0, least privilege, SHA pinning, and no plaintext artifacts", () => {
     const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8");
     const ciYaml = fs.readFileSync(CI_WORKFLOW_PATH, "utf8");
     assert.match(yaml, /cron:\s*"17 2,14 \* \* \*"/);
-    assert.match(yaml, /workflow_dispatch:/);
+    assert.match(yaml, /workflow_dispatch:\s*\n\s+inputs:\s*\n\s+confirm_one_off_backup:/);
+    assert.match(yaml, /required:\s*true/);
+    assert.match(yaml, /type:\s*boolean/);
+    assert.match(yaml, /default:\s*false/);
     assert.match(yaml, /permissions:\s*\n\s*contents:\s*read/);
     assert.match(yaml, /cancel-in-progress:\s*false/);
     assert.match(yaml, /timeout-minutes:\s*15/);
     assert.match(yaml, /github\.ref == 'refs\/heads\/main'/);
-    assert.match(yaml, /vars\.BACKUP_ENABLED == 'true'/);
+    assert.match(yaml, /github\.event_name == 'schedule' && vars\.BACKUP_ENABLED == 'true'/);
+    assert.match(yaml, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(yaml, /inputs\.confirm_one_off_backup == true/);
+    assert.match(yaml, /vars\.BACKUP_ENABLED != 'true'/);
+    assert.match(yaml, /github\.actor == github\.repository_owner/);
     assert.match(yaml, /postgresql-client-18/);
     assert.match(yaml, /scripts\/ops\/install-age\.sh/);
     assert.ok(!/apt-get install[^\n]*\bage\b/.test(yaml), "Must not install unpinned apt age package");
@@ -546,7 +553,152 @@ describe("Neon offsite backup GitHub Actions workflow", () => {
     assert.ok(!yaml.includes("AGE-SECRET-KEY-1"), "Must never contain a private age key");
     assert.ok(!yaml.includes("AGE-SECRET-KEY-PQ-1"), "Must never contain a PQ private age key");
 
+    // Extract and evaluate the workflow's actual job `if:` expression across authorization scenarios.
+    const ifMatch = yaml.match(/^\s{4}if:\s*>-\n((?:\s{6}.+\n)+)/m);
+    assert.ok(ifMatch, "Could not extract backup job if: expression");
+    const expr = ifMatch[1].replace(/\n/g, " ").trim();
+    const evalAuth = (ctx: {
+      ref: string;
+      event_name: "schedule" | "workflow_dispatch";
+      BACKUP_ENABLED: string | undefined;
+      confirm_one_off_backup: boolean;
+      actor: string;
+      repository_owner: string;
+    }): boolean => {
+      const fn = new Function(
+        "github",
+        "vars",
+        "inputs",
+        `return Boolean(${expr});`,
+      ) as (
+        github: { ref: string; event_name: string; actor: string; repository_owner: string },
+        vars: { BACKUP_ENABLED?: string },
+        inputs: { confirm_one_off_backup: boolean },
+      ) => boolean;
+      return fn(
+        {
+          ref: ctx.ref,
+          event_name: ctx.event_name,
+          actor: ctx.actor,
+          repository_owner: ctx.repository_owner,
+        },
+        { BACKUP_ENABLED: ctx.BACKUP_ENABLED },
+        { confirm_one_off_backup: ctx.confirm_one_off_backup },
+      );
+    };
+
+    const owner = "gokul1599";
+    // 1. Scheduled blocked when BACKUP_ENABLED is unset.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "schedule",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: false,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 2. Scheduled allowed only when BACKUP_ENABLED == 'true' on main.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "schedule",
+        BACKUP_ENABLED: "true",
+        confirm_one_off_backup: false,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      true,
+    );
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/feature",
+        event_name: "schedule",
+        BACKUP_ENABLED: "true",
+        confirm_one_off_backup: false,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 3. One-time manual dispatch blocked when confirm_one_off_backup is default false.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "workflow_dispatch",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: false,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 4. One-time manual dispatch allowed with true while BACKUP_ENABLED is unset by owner on main.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "workflow_dispatch",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: true,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      true,
+    );
+    // 5. One-time manual dispatch blocked from non-main branch.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/feature",
+        event_name: "workflow_dispatch",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: true,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 6. One-time manual dispatch blocked for non-owner actor.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "workflow_dispatch",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: true,
+        actor: "other-user",
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 7. One-time manual confirmation does NOT enable schedule runs.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "schedule",
+        BACKUP_ENABLED: undefined,
+        confirm_one_off_backup: true,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+    // 8. One-time manual path blocked when BACKUP_ENABLED is already 'true'.
+    assert.equal(
+      evalAuth({
+        ref: "refs/heads/main",
+        event_name: "workflow_dispatch",
+        BACKUP_ENABLED: "true",
+        confirm_one_off_backup: true,
+        actor: owner,
+        repository_owner: owner,
+      }),
+      false,
+    );
+
     // Backup workflow must use Tigris configuration and contain zero active R2 references.
+    assert.match(yaml, /BETTERSTACK_BACKUP_HEARTBEAT_URL/);
+    assert.match(yaml, /BACKUP_DATABASE_URL/);
     assert.match(yaml, /TIGRIS_ACCESS_KEY_ID/);
     assert.match(yaml, /TIGRIS_SECRET_ACCESS_KEY/);
     assert.match(yaml, /TIGRIS_BUCKET/);

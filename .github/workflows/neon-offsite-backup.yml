@@ -7,6 +7,12 @@ on:
     # Missed-backup detection is enforced externally via Better Stack Heartbeats.
     - cron: "17 2,14 * * *"
   workflow_dispatch:
+    inputs:
+      confirm_one_off_backup:
+        description: "Explicitly authorize ONE production backup run while BACKUP_ENABLED is unset (does NOT enable recurring backups)."
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,13 +24,21 @@ concurrency:
 jobs:
   backup:
     name: Encrypted pg_dump to Tigris
-    # Explicit pre-activation safety gate: scheduled and manual runs remain skipped
-    # until the owner sets repository variable BACKUP_ENABLED=true after completing
-    # all external provisioning prerequisites.
+    # Separate authorization paths:
+    # 1. Scheduled: refs/heads/main + schedule + vars.BACKUP_ENABLED == 'true'
+    # 2. One-time manual: refs/heads/main + workflow_dispatch +
+    #    inputs.confirm_one_off_backup == true + vars.BACKUP_ENABLED != 'true' +
+    #    triggering actor is the repository owner
     if: >-
-      github.ref == 'refs/heads/main' &&
-      vars.BACKUP_ENABLED == 'true' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      github.ref == 'refs/heads/main' && (
+        (github.event_name == 'schedule' && vars.BACKUP_ENABLED == 'true') ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.confirm_one_off_backup == true &&
+          vars.BACKUP_ENABLED != 'true' &&
+          github.actor == github.repository_owner
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
