@@ -4,6 +4,44 @@
 
 LaunchLens is an open-source website quality intelligence platform that scans websites for **Performance**, **Accessibility**, **SEO**, **Broken Links**, **Mobile Responsiveness**, and **Security Configuration**, turning raw signals into clear, actionable recommendations.
 
+## 5-Minute Quickstart (GitHub Action)
+
+Audit any public website from GitHub Actions with **zero monorepo checkout, zero Playwright/Chromium install, and zero credentials required on the runner**:
+
+```yaml
+name: Website Quality Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run LaunchLens Hosted Audit
+        id: launchlens
+        uses: gokul1599/launchlens@v1 # or @v1.1.0 for immutable version pinning
+        with:
+          target-url: "https://example.com/"
+          max-pages: "3"
+          format: "json,html,pdf"
+          output-dir: "./launchlens-reports"
+          fail-on-score-below: "75"
+
+      - name: Upload LaunchLens Reports
+        if: always() && steps.launchlens.outputs.report-dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: launchlens-reports
+          path: ${{ steps.launchlens.outputs.report-dir }}
+          retention-days: 14
+```
+
+For **PR Intelligence** (base vs. preview comparison, regression gates, and single-comment PR updates), see [docs/github-action.md](docs/github-action.md).
+
 ## Core Workflow
 
 **Detect → Explain → Prioritize → Fix → Verify**
@@ -40,9 +78,17 @@ Every finding explains:
 
 ## Self-Hosting Modes
 
-### Mode A: Standalone CLI (Zero Database / Zero Cloud Accounts)
+### Mode A: Hosted CLI (Zero Database / Zero Chromium)
+Build inside the monorepo (until `@launchlens/cli` is published to npm):
 ```powershell
-npx launchlens scan https://example.com --format json,html,pdf --output ./reports --max-pages 5 --fail-on high
+npm run build --workspace=@launchlens/cli
+node packages/cli/dist/index.js scan https://example.com --pages 3 --format json,html,pdf --output ./reports --fail-on high
+```
+For local browser-based scanning inside the monorepo, use `@launchlens/cli-local`:
+```powershell
+npm run build --workspace=@launchlens/cli-local
+npx playwright install chromium
+npm run cli:local -- scan https://example.com --max-pages 3 --format json,html --output ./reports
 ```
 
 ### Mode B: Full Local Web App & Worker (Windows PowerShell)
@@ -84,7 +130,7 @@ Run LaunchLens from any GitHub repository using the hosted API — no monorepo c
 
 ## Optional AI
 
-AI explanations are **disabled by default** (`AI_ENABLED="false"`). The entire platform works without an AI API key.
+AI explanations are **disabled by default** in self-hosted deployments (`AI_ENABLED="false"`). The hosted LaunchLens API provides optional server-side Groq executive summaries (`ai-summary: "true"`) with explicit deterministic fallback labeling; no Groq API key is ever required on developer machines or CI runners.
 
 ## Security, Privacy & Known Limitations
 

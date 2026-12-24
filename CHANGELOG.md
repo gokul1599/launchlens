@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — 1.1.0 (PR Intelligence)
+## Unreleased
+
+- Fixed GitHub Marketplace metadata in `action.yml` (`branding.color` changed from unsupported `teal` to `blue`, added `author`).
+- Added Marketplace launch package (`docs/MARKETPLACE_LAUNCH_PACKAGE.md`), adoption & 30-day validation plan (`docs/ADOPTION_AND_VALIDATION_PLAN.md`), and production-readiness audit (`docs/PRODUCTION_READINESS_AUDIT.md`).
+- Improved developer onboarding quickstart in `README.md`.
+
+## 1.1.0 (2026-12-24) — PR Intelligence
 
 - Opt-in PR Intelligence mode in the hosted GitHub Action (`base-url` + `preview-url`).
 - Deterministic base-vs-preview comparison engine with stable finding fingerprinting (`new`, `resolved`, `persistent`), overall/category score deltas, and explicit `unassessed` handling.
