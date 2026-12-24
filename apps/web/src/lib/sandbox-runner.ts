@@ -156,6 +156,13 @@ export async function executeScanInSandbox(
       await deps.failJob(jobId, errorCode, safeMsg);
     } catch (dbErr) {
       console.error("[sandbox-runner] Failed to persist job failure:", dbErr);
+      void import("./observability")
+        .then(({ captureServerException }) =>
+          captureServerException(dbErr, {
+            tags: { area: "sandbox_fail_persist", jobId },
+          }),
+        )
+        .catch(() => undefined);
     }
   };
 

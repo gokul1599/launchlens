@@ -7,6 +7,7 @@ import {
 } from "@launchlens/shared";
 import { checkAndIncrementRateLimit, createScanJob } from "@launchlens/database";
 import { executeScanInSandbox, isSandboxExecutionEnabled } from "@/lib/sandbox-runner";
+import { captureServerException } from "@/lib/observability";
 
 export const maxDuration = 300;
 
@@ -65,6 +66,9 @@ export async function POST(req: NextRequest) {
           await executeScanInSandbox(created.jobId);
         } catch (bgErr) {
           console.error("[POST /api/scans] Sandbox execution trigger failed:", bgErr);
+          void captureServerException(bgErr, {
+            tags: { area: "sandbox_trigger", jobId: created.jobId },
+          });
         }
       });
     }
@@ -83,6 +87,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
     }
     console.error("[POST /api/scans] Error:", err);
+    void captureServerException(err, {
+      tags: { area: "api_scans_post" },
+      request: { method: "POST", url: req.nextUrl.pathname },
+    });
     return NextResponse.json(
       { error: "Unable to create scan job. Please check server configuration." },
       { status: 500 },
