@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { verifyCronBearerToken } from "../../apps/web/src/lib/cron-auth.ts";
 import {
   runRetentionCleanup,
@@ -119,5 +121,21 @@ describe("runRetentionCleanup() bounded algorithm (isolated executor)", () => {
     assert.equal(run3.rateLimitsDeleted, 0);
     assert.equal(run3.hasMoreScans, false);
     assert.equal(run3.hasMoreRateLimits, false);
+  });
+});
+
+describe("Vercel Cron Configuration (apps/web/vercel.json)", () => {
+  it("defines a single secret-free daily cleanup cron at 04:00 UTC", async () => {
+    const raw = await readFile(path.resolve("apps/web/vercel.json"), "utf8");
+    const parsed = JSON.parse(raw) as {
+      crons?: Array<{ path: string; schedule: string }>;
+    };
+    assert.ok(Array.isArray(parsed.crons), "crons array must exist");
+    assert.equal(parsed.crons.length, 1);
+    assert.deepEqual(parsed.crons[0], {
+      path: "/api/cron/cleanup",
+      schedule: "0 4 * * *",
+    });
+    assert.doesNotMatch(raw, /CRON_SECRET|Bearer|token|secret/i);
   });
 });
