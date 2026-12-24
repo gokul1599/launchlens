@@ -14,7 +14,7 @@ umask 077
 #
 # Optional environment variables:
 #   BACKUP_RUN_ID                    Unique identifier suffix (default: random hex)
-#   BACKUP_PREFIX                    R2 key prefix (default: launchlens/production)
+#   BACKUP_PREFIX                    Tigris object key prefix (default: launchlens/production)
 #   PG_DUMP_BIN                      Path to pg_dump binary (default: pg_dump)
 #   AGE_BIN                          Path to age binary (default: age)
 #   AWS_BIN                          Path to aws CLI binary (default: aws)
@@ -218,6 +218,7 @@ export AWS_DEFAULT_REGION="${TIGRIS_REGION}"
 export AWS_EC2_METADATA_DISABLED="true"
 
 "${AWS_BIN}" s3api put-object \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
   --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" \
   --body "${ARCHIVE_FILE}" \
@@ -226,6 +227,7 @@ export AWS_EC2_METADATA_DISABLED="true"
 
 # Verify remote object existence, exact encrypted byte size, and required SHA-256 metadata.
 "${AWS_BIN}" s3api head-object \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
   --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" > "${HEAD_JSON}"
 
@@ -253,6 +255,7 @@ HEAD_JSON_PATH="${HEAD_JSON}" EXPECTED_SIZE="${LOCAL_SIZE}" EXPECTED_SHA256="${L
 # Download the encrypted object back into the private workdir and verify exact ciphertext size and SHA-256.
 # Never decrypts or writes plaintext data.
 "${AWS_BIN}" s3api get-object \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
   --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" \
   "${VERIFY_FILE}" >/dev/null

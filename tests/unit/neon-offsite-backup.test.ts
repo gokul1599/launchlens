@@ -52,6 +52,7 @@ interface MockEnvOptions {
   awsPutExit?: number;
   awsHeadExit?: number;
   awsGetExit?: number;
+  curlExit?: number;
   headSizeOverride?: number;
   headShaOverride?: string;
   omitHeadSha?: boolean;
@@ -205,6 +206,10 @@ case "\${stdin_cfg}" in
     echo "curl heartbeat_called=yes config_via_stdin=no" >> "${logFile.replace(/\\/g, "/")}"
     ;;
 esac
+if [ "${options.curlExit ?? 0}" -ne 0 ]; then
+  echo "simulated heartbeat error" >&2
+  exit ${options.curlExit ?? 0}
+fi
 exit 0
 `,
   );
@@ -265,9 +270,12 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.ok(!combinedOutput.includes(FAKE_TIGRIS_SECRET), "Tigris secret leaked");
     assert.ok(!combinedOutput.includes(FAKE_HEARTBEAT_URL), "Heartbeat URL leaked");
 
-    // Verify Tigris endpoint, region, and bucket (no R2 fallback).
+    // Verify Tigris endpoint (both env var and explicit --endpoint-url argv on all 3 s3api calls), region, and bucket.
     assert.match(callsLog, /endpoint=https:\/\/t3\.storage\.dev/);
     assert.match(callsLog, /region=auto/);
+    assert.match(callsLog, /aws put-object .*--endpoint-url https:\/\/t3\.storage\.dev /);
+    assert.match(callsLog, /aws head-object .*--endpoint-url https:\/\/t3\.storage\.dev /);
+    assert.match(callsLog, /aws get-object .*--endpoint-url https:\/\/t3\.storage\.dev /);
     assert.match(callsLog, /--bucket projectlaunchlens/);
     assert.ok(!combinedOutput.toLowerCase().includes("cloudflare"), "Unexpected Cloudflare R2 reference");
 
@@ -370,11 +378,20 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.deepEqual(remainingTmpEntries, []);
   });
 
-  it("aborts without heartbeat on R2 upload failure and cleans up", () => {
+  it("aborts without heartbeat on Tigris upload failure and cleans up", () => {
     const { result, callsLog, remainingTmpEntries } = runMockedBackup({ awsPutExit: 1 });
     assert.notEqual(result.status, 0);
     assert.ok(!callsLog.includes("aws head-object"));
     assert.ok(!callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(remainingTmpEntries, []);
+  });
+
+  it("fails and cleans up when heartbeat request fails", () => {
+    const { result, callsLog, remainingTmpEntries } = runMockedBackup({ curlExit: 22 });
+    assert.notEqual(result.status, 0);
+    assert.match(callsLog, /curl heartbeat_called=yes config_via_stdin=yes/);
+    assert.ok(!result.stdout.includes(FAKE_HEARTBEAT_URL));
+    assert.ok(!result.stderr.includes(FAKE_HEARTBEAT_URL));
     assert.deepEqual(remainingTmpEntries, []);
   });
 
