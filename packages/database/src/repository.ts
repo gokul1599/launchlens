@@ -540,66 +540,89 @@ export interface RetentionCleanupResult {
   hasMoreRateLimits: boolean;
 }
 
+export interface RetentionCleanupExecutor {
+  selectExpiredJobIds(cutoff: Date, limit: number): Promise<string[]>;
+  deleteJobsByIds(ids: string[]): Promise<number>;
+  deleteExpiredRateLimits(cutoff: Date, limit: number): Promise<number>;
+}
+
+const defaultCleanupExecutor: RetentionCleanupExecutor = {
+  async selectExpiredJobIds(cutoff, limit) {
+    const db = getDb();
+    const rows = await db
+      .select({ id: scanJobs.id })
+      .from(scanJobs)
+      .where(lt(scanJobs.expiresAt, cutoff))
+      .limit(limit);
+    return rows.map((r) => r.id);
+  },
+  async deleteJobsByIds(ids) {
+    if (ids.length === 0) return 0;
+    const db = getDb();
+    const deleted = await db
+      .delete(scanJobs)
+      .where(sql`${scanJobs.id} = ANY(${ids}::uuid[])`)
+      .returning({ id: scanJobs.id });
+    return deleted.length;
+  },
+  async deleteExpiredRateLimits(cutoff, limit) {
+    const db = getDb();
+    const deletedRateLimits = await db.execute(sql`
+      WITH doomed AS (
+        SELECT identifier_hash, window_start
+        FROM scan_rate_limits
+        WHERE window_start < ${cutoff.toISOString()}::timestamptz
+        LIMIT ${limit}
+      )
+      DELETE FROM scan_rate_limits AS rl
+      USING doomed
+      WHERE rl.identifier_hash = doomed.identifier_hash
+        AND rl.window_start = doomed.window_start
+      RETURNING 1
+    `);
+    const rawResult = deletedRateLimits as unknown as {
+      rows?: unknown[];
+      rowCount?: number | null;
+    };
+    return Array.isArray(rawResult.rows)
+      ? rawResult.rows.length
+      : (rawResult.rowCount ?? 0);
+  },
+};
+
 /**
  * Deletes bounded batches of expired scan jobs (cascading to reports, pages,
  * findings, and access rows) and expired rate-limit buckets.
  * Returns aggregate counts only — never URLs, IPs, hashes, or tokens.
  */
-export async function runRetentionCleanup(options?: {
-  maxScanBatch?: number;
-  maxRateLimitBatch?: number;
-  rateLimitRetentionHours?: number;
-}): Promise<RetentionCleanupResult> {
+export async function runRetentionCleanup(
+  options?: {
+    maxScanBatch?: number;
+    maxRateLimitBatch?: number;
+    rateLimitRetentionHours?: number;
+    now?: Date;
+  },
+  executor: RetentionCleanupExecutor = defaultCleanupExecutor,
+): Promise<RetentionCleanupResult> {
   const startedAt = Date.now();
   const maxScanBatch = Math.max(1, Math.min(500, options?.maxScanBatch ?? 100));
   const maxRateLimitBatch = Math.max(1, Math.min(1000, options?.maxRateLimitBatch ?? 500));
   const retentionHours = Math.max(24, options?.rateLimitRetentionHours ?? 24);
-  const now = new Date();
+  const now = options?.now ?? new Date();
   const rateLimitCutoff = new Date(now.getTime() - retentionHours * 60 * 60 * 1000);
-  const db = getDb();
 
-  const expiredJobsToDelete = await db
-    .select({ id: scanJobs.id })
-    .from(scanJobs)
-    .where(lt(scanJobs.expiresAt, now))
-    .limit(maxScanBatch);
-
-  let expiredScansDeleted = 0;
-  if (expiredJobsToDelete.length > 0) {
-    const ids = expiredJobsToDelete.map((r) => r.id);
-    const deleted = await db
-      .delete(scanJobs)
-      .where(sql`${scanJobs.id} = ANY(${ids}::uuid[])`)
-      .returning({ id: scanJobs.id });
-    expiredScansDeleted = deleted.length;
-  }
-
-  const deletedRateLimits = await db.execute(sql`
-    WITH doomed AS (
-      SELECT identifier_hash, window_start
-      FROM scan_rate_limits
-      WHERE window_start < ${rateLimitCutoff.toISOString()}::timestamptz
-      LIMIT ${maxRateLimitBatch}
-    )
-    DELETE FROM scan_rate_limits AS rl
-    USING doomed
-    WHERE rl.identifier_hash = doomed.identifier_hash
-      AND rl.window_start = doomed.window_start
-    RETURNING 1
-  `);
-  const rawResult = deletedRateLimits as unknown as {
-    rows?: unknown[];
-    rowCount?: number | null;
-  };
-  const rateLimitsDeleted = Array.isArray(rawResult.rows)
-    ? rawResult.rows.length
-    : (rawResult.rowCount ?? 0);
+  const idsToDelete = await executor.selectExpiredJobIds(now, maxScanBatch);
+  const expiredScansDeleted = await executor.deleteJobsByIds(idsToDelete);
+  const rateLimitsDeleted = await executor.deleteExpiredRateLimits(
+    rateLimitCutoff,
+    maxRateLimitBatch,
+  );
 
   return {
     expiredScansDeleted,
     rateLimitsDeleted,
     durationMs: Date.now() - startedAt,
-    hasMoreScans: expiredJobsToDelete.length === maxScanBatch,
+    hasMoreScans: idsToDelete.length === maxScanBatch,
     hasMoreRateLimits: rateLimitsDeleted === maxRateLimitBatch,
   };
 }

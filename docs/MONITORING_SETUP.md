@@ -28,7 +28,12 @@
 
 ## 4. Activating Scheduled Retention Cleanup (Manual Blocker)
 
-`CRON_SECRET` is **not** currently configured, so no active `vercel.json` schedule is committed yet. To activate daily cleanup:
+`CRON_SECRET` is **not** currently configured, so no active `vercel.json` schedule is committed yet.
+
+- **Vercel Cron Jobs (`vercel.json` `crons`):** Currently supported stable scheduling option on Vercel Production deployments. Sends HTTP `GET` with `Authorization: Bearer <CRON_SECRET>`.
+- **Vercel Schedules (beta):** Newer scheduling API under beta; do not configure both Cron Jobs and Schedules for the same endpoint to avoid duplicate executions.
+
+To activate daily cleanup using stable Vercel Cron Jobs:
 
 1. Generate a random secret (`>= 16` chars, no spaces/newlines) and save it in Vercel Production as `CRON_SECRET`.
 2. Add `apps/web/vercel.json`:
@@ -44,7 +49,7 @@
    }
    ```
 3. Redeploy Production. Vercel automatically sends `GET /api/cron/cleanup` with `Authorization: Bearer <CRON_SECRET>`.
-4. Optional DB index migration (for fast `scan_rate_limits` retention deletes):
+4. **Optional manual DB index** (kept out of `schema.ts` intentionally until explicitly applied via migration, so schema and DB remain consistent):
    ```sql
    CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_scan_rate_limits_window_start
    ON scan_rate_limits (window_start);
