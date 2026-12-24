@@ -1,0 +1,95 @@
+name: Neon Offsite Backup
+
+on:
+  schedule:
+    # Twice daily (~every 12 hours): 02:17 and 14:17 UTC (07:47 and 19:47 IST).
+    # Offset from the top of the hour to reduce GitHub Actions scheduling contention.
+    # Missed-backup detection is enforced externally via Better Stack Heartbeats.
+    - cron: "17 2,14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-offsite-backup-production
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Encrypted pg_dump to Cloudflare R2
+    # Explicit pre-activation safety gate: scheduled and manual runs remain skipped
+    # until the owner sets repository variable BACKUP_ENABLED=true after completing
+    # all external provisioning prerequisites.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.BACKUP_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate required secrets and variables
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BETTERSTACK_BACKUP_HEARTBEAT_URL: ${{ secrets.BETTERSTACK_BACKUP_HEARTBEAT_URL }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in \
+            BACKUP_DATABASE_URL \
+            R2_ACCESS_KEY_ID \
+            R2_SECRET_ACCESS_KEY \
+            BETTERSTACK_BACKUP_HEARTBEAT_URL \
+            R2_ACCOUNT_ID \
+            R2_BUCKET \
+            BACKUP_AGE_RECIPIENT; do
+            if [ -z "${!name:-}" ]; then
+              echo "ERROR: Missing required configuration: ${name}" >&2
+              missing=1
+            fi
+          done
+          if [ "${missing}" -ne 0 ]; then
+            echo "Backup aborted: configure all required GitHub Actions secrets and variables." >&2
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 18 client tools and age
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg lsb-release age
+          sudo install -d /usr/share/postgresql-common/pgdg
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/postgresql.gpg
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-18
+          /usr/lib/postgresql/18/bin/pg_dump --version
+          age --version
+          aws --version
+
+      - name: Run encrypted backup to Cloudflare R2
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BETTERSTACK_BACKUP_HEARTBEAT_URL: ${{ secrets.BETTERSTACK_BACKUP_HEARTBEAT_URL }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          BACKUP_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          PG_DUMP_BIN: /usr/lib/postgresql/18/bin/pg_dump
+        run: |
+          set -euo pipefail
+          bash scripts/ops/backup-neon-to-r2.sh
