@@ -1,17 +1,20 @@
 name: CLI Cross-Platform Matrix
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "packages/cli/**"
       - "tests/unit/cli-*.test.ts"
+      - "package-lock.json"
       - ".github/workflows/cli.yml"
   pull_request:
     branches: [main]
     paths:
       - "packages/cli/**"
       - "tests/unit/cli-*.test.ts"
+      - "package-lock.json"
       - ".github/workflows/cli.yml"
 
 permissions:
