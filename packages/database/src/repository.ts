@@ -532,6 +532,78 @@ export async function deleteExpiredScans(): Promise<number> {
   return deleted.length;
 }
 
+export interface RetentionCleanupResult {
+  expiredScansDeleted: number;
+  rateLimitsDeleted: number;
+  durationMs: number;
+  hasMoreScans: boolean;
+  hasMoreRateLimits: boolean;
+}
+
+/**
+ * Deletes bounded batches of expired scan jobs (cascading to reports, pages,
+ * findings, and access rows) and expired rate-limit buckets.
+ * Returns aggregate counts only — never URLs, IPs, hashes, or tokens.
+ */
+export async function runRetentionCleanup(options?: {
+  maxScanBatch?: number;
+  maxRateLimitBatch?: number;
+  rateLimitRetentionHours?: number;
+}): Promise<RetentionCleanupResult> {
+  const startedAt = Date.now();
+  const maxScanBatch = Math.max(1, Math.min(500, options?.maxScanBatch ?? 100));
+  const maxRateLimitBatch = Math.max(1, Math.min(1000, options?.maxRateLimitBatch ?? 500));
+  const retentionHours = Math.max(24, options?.rateLimitRetentionHours ?? 24);
+  const now = new Date();
+  const rateLimitCutoff = new Date(now.getTime() - retentionHours * 60 * 60 * 1000);
+  const db = getDb();
+
+  const expiredJobsToDelete = await db
+    .select({ id: scanJobs.id })
+    .from(scanJobs)
+    .where(lt(scanJobs.expiresAt, now))
+    .limit(maxScanBatch);
+
+  let expiredScansDeleted = 0;
+  if (expiredJobsToDelete.length > 0) {
+    const ids = expiredJobsToDelete.map((r) => r.id);
+    const deleted = await db
+      .delete(scanJobs)
+      .where(sql`${scanJobs.id} = ANY(${ids}::uuid[])`)
+      .returning({ id: scanJobs.id });
+    expiredScansDeleted = deleted.length;
+  }
+
+  const deletedRateLimits = await db.execute(sql`
+    WITH doomed AS (
+      SELECT identifier_hash, window_start
+      FROM scan_rate_limits
+      WHERE window_start < ${rateLimitCutoff.toISOString()}::timestamptz
+      LIMIT ${maxRateLimitBatch}
+    )
+    DELETE FROM scan_rate_limits AS rl
+    USING doomed
+    WHERE rl.identifier_hash = doomed.identifier_hash
+      AND rl.window_start = doomed.window_start
+    RETURNING 1
+  `);
+  const rawResult = deletedRateLimits as unknown as {
+    rows?: unknown[];
+    rowCount?: number | null;
+  };
+  const rateLimitsDeleted = Array.isArray(rawResult.rows)
+    ? rawResult.rows.length
+    : (rawResult.rowCount ?? 0);
+
+  return {
+    expiredScansDeleted,
+    rateLimitsDeleted,
+    durationMs: Date.now() - startedAt,
+    hasMoreScans: expiredJobsToDelete.length === maxScanBatch,
+    hasMoreRateLimits: rateLimitsDeleted === maxRateLimitBatch,
+  };
+}
+
 export async function checkAndIncrementRateLimit(
   identifier: string,
   limitPerHour = 20,

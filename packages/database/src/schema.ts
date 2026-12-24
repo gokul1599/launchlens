@@ -126,7 +126,10 @@ export const scanRateLimits = pgTable(
     windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
     requestCount: integer("request_count").notNull().default(1),
   },
-  (table) => [primaryKey({ columns: [table.identifierHash, table.windowStart] })],
+  (table) => [
+    primaryKey({ columns: [table.identifierHash, table.windowStart] }),
+    index("idx_scan_rate_limits_window_start").on(table.windowStart),
+  ],
 );
 
 export type DbFindingRow = typeof scanFindings.$inferSelect;
