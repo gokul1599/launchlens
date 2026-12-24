@@ -34,7 +34,9 @@ Every finding explains:
 - `packages/report-generator` — JSON, HTML (XSS-escaped), and PDF (`pdfkit`) report exporters
 - `packages/database` — Drizzle ORM + Neon PostgreSQL schema, token-hashed access control, and 7-day retention
 - `packages/shared` — Zod schemas, SSRF/DNS validation, and deterministic scoring
-- `packages/cli` — Standalone `launchlens` CLI
+- `packages/cli` — Standalone hosted-only `launchlens` CLI (`commander` only, zero Playwright/Chromium deps)
+- `packages/cli-local` — Private monorepo local-scanner CLI (`launchlens-local`)
+- `packages/github-action` — Standalone Node.js 24 hosted GitHub Action bundle (`action.yml`)
 
 ## Self-Hosting Modes
 
@@ -63,7 +65,22 @@ npm run build
 
 ## GitHub Action
 
-Use `.github/actions/launchlens/action.yml` in any workflow to run the scanner locally on the runner, fail on a severity threshold, and upload JSON/HTML/PDF artifacts.
+### Hosted GitHub Action (External Repositories)
+Run LaunchLens from any GitHub repository using the hosted API — no monorepo checkout, Playwright, or Chromium required. See [docs/github-action.md](docs/github-action.md) for inputs, outputs, quality gates, artifact uploads, rate limits, and security guidance.
+
+```yaml
+- name: Run LaunchLens Hosted Audit
+  id: launchlens
+  uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f # v1.0.0 candidate (use @v1 after tag release)
+  with:
+    target-url: "https://example.com/"
+    max-pages: "3"
+    format: "json,html,pdf"
+    output-dir: "./launchlens-reports"
+```
+
+### Local Composite Action (Monorepo / Self-Hosted Runners)
+`.github/actions/launchlens/action.yml` runs `@launchlens/cli-local` directly on the runner with Playwright Chromium, fails on a severity threshold, and uploads JSON/HTML/PDF artifacts.
 
 ## Optional AI
 

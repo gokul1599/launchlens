@@ -7,9 +7,9 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **No Groq, Vercel, or database credentials required on the runner**
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
-> **Reference Note:** Until a versioned release tag is published, `@main` is a development reference (`uses: gokul1599/launchlens@main`). Pin to an immutable commit SHA for production CI workflows. This Action is not yet published on the GitHub Marketplace.
+> **Release Reference Note:** Once `v1.0.0` and the rolling major tag `v1` are approved and pushed, use `uses: gokul1599/launchlens@v1` for normal adoption or pin an immutable commit SHA (`uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f`) for strict supply-chain security. This Action is not yet published on the GitHub Marketplace.
 
-## Minimal Workflow
+## Minimal Workflow (`@v1`)
 
 ```yaml
 name: Website Quality Audit
@@ -26,11 +26,11 @@ jobs:
     steps:
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@main # Development reference; pin a SHA in production
+        uses: gokul1599/launchlens@v1 # Pending v1 release tag; or pin an immutable SHA below
         with:
           target-url: "https://example.com/"
           max-pages: "3"
-          format: "json,html"
+          format: "json,html,pdf"
           output-dir: "./launchlens-reports"
           fail-on-score-below: "75"
           fail-on-a11y-below: "70"
@@ -42,6 +42,19 @@ jobs:
           name: launchlens-reports
           path: ${{ steps.launchlens.outputs.report-dir }}
           retention-days: 14
+```
+
+### Immutable SHA-Pinned Example (Recommended for Production CI)
+
+```yaml
+      - name: Run LaunchLens Hosted Audit
+        id: launchlens
+        uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f # v1.0.0 candidate
+        with:
+          target-url: "https://example.com/"
+          max-pages: "3"
+          format: "json,html,pdf"
+          output-dir: "./launchlens-reports"
 ```
 
 ## Inputs

@@ -1,0 +1,67 @@
+name: Hosted Action External Consumer Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      target-url:
+        description: "Public URL to audit"
+        required: false
+        default: "https://example.com/"
+      ai-summary:
+        description: "Include optional AI executive summary"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  external-consumer:
+    runs-on: ubuntu-latest
+    steps:
+      # Intentionally NO actions/checkout step: proves external consumers need no monorepo checkout
+      - name: Run LaunchLens via immutable repository SHA
+        id: launchlens
+        uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f
+        with:
+          target-url: ${{ inputs.target-url }}
+          max-pages: "1"
+          format: "json,html,pdf"
+          output-dir: "./external-reports"
+          fail-on-score-below: "70"
+          ai-summary: ${{ inputs.ai-summary }}
+
+      - name: Verify Action Outputs
+        shell: bash
+        env:
+          JOB_ID: ${{ steps.launchlens.outputs.job-id }}
+          OVERALL_SCORE: ${{ steps.launchlens.outputs.overall-score }}
+          A11Y_SCORE: ${{ steps.launchlens.outputs.accessibility-score }}
+          OUTCOME: ${{ steps.launchlens.outputs.outcome }}
+          SCORING_VERSION: ${{ steps.launchlens.outputs.scoring-version }}
+          REPORT_DIR: ${{ steps.launchlens.outputs.report-dir }}
+          REPORT_URL: ${{ steps.launchlens.outputs.report-url }}
+        run: |
+          set -euo pipefail
+          test -n "${JOB_ID}"
+          test -n "${OVERALL_SCORE}"
+          test -n "${OUTCOME}"
+          test -n "${SCORING_VERSION}"
+          test "${REPORT_DIR}" = "external-reports"
+          if [[ "${REPORT_URL}" == *"token="* ]]; then
+            echo "::error::Capability token leaked into report-url output!"
+            exit 1
+          fi
+          ls -la "${REPORT_DIR}"
+          test -f "${REPORT_DIR}/launchlens-report.json"
+          test -f "${REPORT_DIR}/launchlens-report.html"
+          test -f "${REPORT_DIR}/launchlens-report.pdf"
+          echo "External consumer verification passed (score=${OVERALL_SCORE}, a11y=${A11Y_SCORE}, version=${SCORING_VERSION})."
+
+      - name: Upload External Consumer Reports
+        if: always() && steps.launchlens.outputs.report-dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: external-consumer-reports
+          path: ${{ steps.launchlens.outputs.report-dir }}
+          retention-days: 7
