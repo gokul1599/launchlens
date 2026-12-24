@@ -1,0 +1,129 @@
+# LaunchLens — Wave 1B Production Activation Readiness
+
+> **Baseline:** `main` commit `aeb585da8dcbbd0fe1514dcd9f5931e41cc89b38` (Wave 1A PR #20 & PR #21 merged).
+> **Scope:** Read-only production activation readiness audit for Vercel project `projects-b057/launchlens-web`. Zero production secrets, deployments, databases, or schedules were modified.
+
+---
+
+## 1. Current Verified Production Configuration State
+
+Inspected via read-only `vercel env ls production` metadata (values never accessed or printed) and repository inspection on `2026-12-24`:
+
+| Area / Variable | Status | Evidence |
+| --- | --- | --- |
+| `DATABASE_URL` | `VERIFIED` | Present in Vercel Production (Secret) |
+| `VERCEL_SANDBOX_SNAPSHOT_ID` | `VERIFIED` | Present in Vercel Production (Config) |
+| `GROQ_API_KEY`, `AI_PROVIDER`, `AI_ENABLED` | `VERIFIED` | Present in Vercel Production (Secret) |
+| `SENTRY_DSN` | `NOT CONFIGURED` | Absent in Vercel Production |
+| `CRON_SECRET` | `NOT CONFIGURED` | Absent in Vercel Production |
+| `vercel.json` / `apps/web/vercel.json` | `NOT CONFIGURED` | Neither file exists; no cron schedule is active |
+| External `/api/health` uptime monitor | `NOT CONFIGURED` | No monitor configured in-repo |
+| Neon non-destructive restore drill | `NOT TESTED` | Runbook exists; drill not yet executed |
+| Sentry live event delivery | `NOT TESTED` | Code verified via unit tests; no live DSN configured |
+| Retention cleanup live execution | `BLOCKED` | Blocked on `CRON_SECRET` + `vercel.json` activation |
+
+---
+
+## 2. Area-by-Area Readiness Audit
+
+### A. Error Monitoring (`SENTRY_DSN`)
+- **Code verification:** `VERIFIED`
+  - `apps/web/src/lib/observability.ts` posts to `/api/{projectId}/envelope/` (preserving regional ingest hostnames) with `Content-Type: application/x-sentry-envelope`.
+  - Uses `globalThis.crypto.randomUUID()` and `TextEncoder` only — zero `node:` imports (Edge- and Node-runtime safe).
+  - `parseStackFrames()` extracts up to 30 frames (oldest → newest) and scrubs tokens, query secrets, and DB URLs from every frame.
+  - Drops `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Cron-Secret`, and `Proxy-Authorization` headers.
+  - 3-second timeout; non-2xx and network failures fail silently (`{ sent: false }`).
+  - Wired into `apps/web/src/instrumentation.ts` (`onRequestError`), `apps/web/src/app/api/scans/route.ts`, `apps/web/src/lib/sandbox-runner.ts`, and `apps/web/src/app/api/cron/cleanup/route.ts`.
+- **Event delivery:** `NOT TESTED` (`SENTRY_DSN` is `NOT CONFIGURED` in Production).
+
+### B. Scheduled Retention Cleanup (`CRON_SECRET`)
+- **Code verification:** `VERIFIED`
+  - `apps/web/src/app/api/cron/cleanup/route.ts` uses `runtime = "nodejs"`, `maxDuration = 60`, `GET`.
+  - Rejects `?secret=` / `?token=` query params with `401`.
+  - `verifyCronBearerToken()` (`apps/web/src/lib/cron-auth.ts`) fails closed with `503` when `CRON_SECRET` is missing/blank and uses `crypto.timingSafeEqual` for `401` rejections.
+  - `runRetentionCleanup()` (`packages/database/src/repository.ts`) executes bounded batches (`maxScanBatch: 100`, `maxRateLimitBatch: 500`, `rateLimitRetentionHours: 24`), returns aggregate counts only, and is idempotent.
+- **Schedule status:** `BLOCKED` (`CRON_SECRET` is `NOT CONFIGURED`; no `vercel.json` committed).
+
+### C. Health & Uptime Monitoring (`/api/health`)
+- **Code verification:** `VERIFIED`
+  - `apps/web/src/app/api/health/route.ts` runs `SELECT 1` against PostgreSQL.
+  - Returns HTTP `200` (`{ status: "ok", version, database: "connected", timestamp }`) or HTTP `503` (`{ status: "degraded", version, database: "unreachable", timestamp }`).
+  - Exposes zero credentials, hostnames, or internal stack traces.
+- **External uptime monitor:** `NOT CONFIGURED` (`REQUIRES MANUAL ACTION`).
+
+### D. Neon Database Backup & Restore
+- **Runbook verification:** `VERIFIED` (`docs/NEON_RESTORE_DRILL_RUNBOOK.md`).
+- **Restore drill execution:** `NOT TESTED` (`REQUIRES MANUAL ACTION` in Neon Console — do not restore over `production-vercel`).
+
+---
+
+## 3. Manual Activation Instructions
+
+### Step 1 — Activate Sentry (`REQUIRES MANUAL ACTION`)
+1. Create a Sentry **Next.js** project (no wizard required).
+2. Add `SENTRY_DSN` in Vercel → Project `launchlens-web` → Settings → Environment Variables → **Production** (never paste the DSN into chat, logs, or git).
+3. Redeploy Production.
+4. Confirm event delivery in Sentry during the next controlled preview/production error check; verify zero tokens, headers, or DB URLs appear in the captured event.
+
+### Step 2 — Activate Retention Cleanup (`REQUIRES MANUAL ACTION`)
+1. Generate a random secret (`>= 16` chars, URL-safe, no spaces/newlines) locally in your shell and add it directly to Vercel **Production** as `CRON_SECRET`.
+2. In a separate reviewed PR, add `apps/web/vercel.json`:
+   ```json
+   {
+     "$schema": "https://openapi.vercel.sh/vercel.json",
+     "crons": [
+       {
+         "path": "/api/cron/cleanup",
+         "schedule": "0 4 * * *"
+       }
+     ]
+   }
+   ```
+3. Merge and deploy Production. Do **not** configure both Vercel Cron Jobs and Vercel Schedules (beta) for `/api/cron/cleanup`.
+4. After the first scheduled run (`04:00 UTC`), check Vercel Function logs for `GET /api/cron/cleanup` returning HTTP `200` with aggregate deletion counts.
+5. Verify unauthorized access safely (returns `401`):
+   ```bash
+   curl -i https://launchlens-web.vercel.app/api/cron/cleanup
+   ```
+6. Optional manual index (recommended once `scan_rate_limits` grows):
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_scan_rate_limits_window_start
+   ON scan_rate_limits (window_start);
+   ```
+
+### Step 3 — Configure External Uptime Monitor (`REQUIRES MANUAL ACTION`)
+- **Provider:** Better Stack or UptimeRobot (free tier).
+- **URL:** `https://launchlens-web.vercel.app/api/health`
+- **Method / Expected status:** `GET`, HTTP `200` (alert on `503` or timeout).
+- **Check interval:** `60` seconds.
+- **Request timeout:** `10` seconds.
+- **Alert rule:** Trigger after **2 consecutive failures**; auto-resolve after 2 consecutive `200` responses.
+- **Recovery check:** Confirm `{ "status": "ok", "database": "connected" }`.
+
+### Step 4 — Execute Neon Restore Drill (`REQUIRES MANUAL ACTION`)
+- Follow [docs/NEON_RESTORE_DRILL_RUNBOOK.md](NEON_RESTORE_DRILL_RUNBOOK.md) using a temporary branch (`restore-drill-YYYYMMDD`).
+- Record actual measured RTO, schema check, and aggregate row counts.
+- Delete the temporary branch immediately after verification.
+
+---
+
+## 4. Rollback & Failure Scenarios
+
+| Scenario | Mitigation / Rollback |
+| --- | --- |
+| Sentry ingest errors / `429` | Reporter fails silently after 3s; unset `SENTRY_DSN` to disable immediately |
+| Cleanup returns `503` | `CRON_SECRET` is missing in Production; add it and redeploy |
+| Cleanup returns `401` | Secret mismatch or missing `Bearer ` prefix; re-sync `CRON_SECRET` |
+| Cleanup times out / heavy DB load | Bounded batches (`100` jobs / `500` rate limits) prevent runaway locks; remove `vercel.json` cron entry to pause |
+| `/api/health` returns `503` | Neon compute unreachable or `DATABASE_URL` issue; check Neon status and Vercel env |
+
+---
+
+## 5. Final Production Activation Sign-Off Checklist
+
+- [ ] `SENTRY_DSN` added in Vercel Production and one scrubbed test event verified.
+- [ ] `CRON_SECRET` added in Vercel Production and `apps/web/vercel.json` merged.
+- [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200`; unauthenticated call returned HTTP `401`.
+- [ ] External uptime monitor active on `/api/health` (60s interval, 2-fail alert).
+- [ ] Non-destructive Neon restore drill completed and measured RTO recorded.
+- [ ] Temporary Neon drill branch deleted.
