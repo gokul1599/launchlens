@@ -2,20 +2,19 @@
 set -euo pipefail
 umask 077
 
-# LaunchLens — Encrypted Neon PostgreSQL Offsite Backup to Cloudflare R2
+# LaunchLens — Encrypted Neon PostgreSQL Offsite Backup to Tigris
 #
 # Required environment variables (values are never printed):
-#   BACKUP_DATABASE_URL              Least-privilege read-only PostgreSQL URL
-#   R2_ACCOUNT_ID                    Cloudflare account ID (alphanumeric)
-#   R2_BUCKET                        Dedicated private R2 bucket name
-#   R2_ACCESS_KEY_ID                 Bucket-scoped R2 S3 access key ID
-#   R2_SECRET_ACCESS_KEY             Bucket-scoped R2 S3 secret access key
-#   BACKUP_AGE_RECIPIENT             age public key recipient (age1...)
+#   BACKUP_DATABASE_URL              Least-privilege read-only PostgreSQL URL (launchlens_backup)
+#   TIGRIS_BUCKET                    Private Tigris bucket name (e.g. projectlaunchlens)
+#   TIGRIS_ACCESS_KEY_ID             Bucket-scoped Tigris S3 access key ID
+#   TIGRIS_SECRET_ACCESS_KEY         Bucket-scoped Tigris S3 secret access key
+#   BACKUP_AGE_RECIPIENT             Post-quantum age public recipient (age1pq1...)
 #   BETTERSTACK_BACKUP_HEARTBEAT_URL Better Stack heartbeat URL (called only after verification)
 #
 # Optional environment variables:
 #   BACKUP_RUN_ID                    Unique identifier suffix (default: random hex)
-#   BACKUP_PREFIX                    R2 key prefix (default: launchlens/production)
+#   BACKUP_PREFIX                    Tigris object key prefix (default: launchlens/production)
 #   PG_DUMP_BIN                      Path to pg_dump binary (default: pg_dump)
 #   AGE_BIN                          Path to age binary (default: age)
 #   AWS_BIN                          Path to aws CLI binary (default: aws)
@@ -32,10 +31,9 @@ require_env() {
 
 for var in \
   BACKUP_DATABASE_URL \
-  R2_ACCOUNT_ID \
-  R2_BUCKET \
-  R2_ACCESS_KEY_ID \
-  R2_SECRET_ACCESS_KEY \
+  TIGRIS_BUCKET \
+  TIGRIS_ACCESS_KEY_ID \
+  TIGRIS_SECRET_ACCESS_KEY \
   BACKUP_AGE_RECIPIENT \
   BETTERSTACK_BACKUP_HEARTBEAT_URL; do
   require_env "${var}"
@@ -46,13 +44,8 @@ if [[ ! "${BACKUP_AGE_RECIPIENT}" =~ ^age1pq1[0-9a-z]+$ ]]; then
   exit 1
 fi
 
-if [[ ! "${R2_ACCOUNT_ID}" =~ ^[a-zA-Z0-9]+$ ]]; then
-  echo "ERROR: R2_ACCOUNT_ID contains unexpected characters." >&2
-  exit 1
-fi
-
-if [[ ! "${R2_BUCKET}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
-  echo "ERROR: R2_BUCKET is not a valid bucket name." >&2
+if [[ ! "${TIGRIS_BUCKET}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+  echo "ERROR: TIGRIS_BUCKET is not a valid bucket name." >&2
   exit 1
 fi
 
@@ -83,7 +76,7 @@ cleanup() {
   if [ -n "${WORKDIR:-}" ] && [ -d "${WORKDIR}" ]; then
     rm -rf "${WORKDIR}"
   fi
-  unset BACKUP_DATABASE_URL R2_SECRET_ACCESS_KEY AWS_SECRET_ACCESS_KEY BETTERSTACK_BACKUP_HEARTBEAT_URL PGPASSWORD || true
+  unset BACKUP_DATABASE_URL TIGRIS_SECRET_ACCESS_KEY AWS_SECRET_ACCESS_KEY BETTERSTACK_BACKUP_HEARTBEAT_URL PGPASSWORD || true
   exit "${exit_code}"
 }
 trap cleanup EXIT INT TERM
@@ -167,7 +160,8 @@ else
   SAFE_RUN_ID="$("${NODE_BIN}" -e 'process.stdout.write(require("crypto").randomBytes(6).toString("hex"))')"
 fi
 OBJECT_KEY="${BACKUP_PREFIX}/${UTC_DATE_PATH}/launchlens-db-${UTC_TIMESTAMP}-${SAFE_RUN_ID}.dump.age"
-R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+TIGRIS_ENDPOINT="https://t3.storage.dev"
+TIGRIS_REGION="auto"
 
 # Clear full URL from environment before invoking child tools.
 unset BACKUP_DATABASE_URL
@@ -215,15 +209,17 @@ if [ "${LOCAL_SIZE}" -le 0 ]; then
   exit 1
 fi
 
-# Upload encrypted artifact to Cloudflare R2 using scoped credentials.
-export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
-export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
-export AWS_DEFAULT_REGION="auto"
+# Upload encrypted artifact to private Tigris bucket using scoped credentials.
+export AWS_ACCESS_KEY_ID="${TIGRIS_ACCESS_KEY_ID}"
+export AWS_SECRET_ACCESS_KEY="${TIGRIS_SECRET_ACCESS_KEY}"
+export AWS_ENDPOINT_URL="${TIGRIS_ENDPOINT}"
+export AWS_REGION="${TIGRIS_REGION}"
+export AWS_DEFAULT_REGION="${TIGRIS_REGION}"
 export AWS_EC2_METADATA_DISABLED="true"
 
 "${AWS_BIN}" s3api put-object \
-  --endpoint-url "${R2_ENDPOINT}" \
-  --bucket "${R2_BUCKET}" \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
+  --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" \
   --body "${ARCHIVE_FILE}" \
   --content-type "application/octet-stream" \
@@ -231,8 +227,8 @@ export AWS_EC2_METADATA_DISABLED="true"
 
 # Verify remote object existence, exact encrypted byte size, and required SHA-256 metadata.
 "${AWS_BIN}" s3api head-object \
-  --endpoint-url "${R2_ENDPOINT}" \
-  --bucket "${R2_BUCKET}" \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
+  --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" > "${HEAD_JSON}"
 
 HEAD_JSON_PATH="${HEAD_JSON}" EXPECTED_SIZE="${LOCAL_SIZE}" EXPECTED_SHA256="${LOCAL_SHA256}" "${NODE_BIN}" -e '
@@ -259,8 +255,8 @@ HEAD_JSON_PATH="${HEAD_JSON}" EXPECTED_SIZE="${LOCAL_SIZE}" EXPECTED_SHA256="${L
 # Download the encrypted object back into the private workdir and verify exact ciphertext size and SHA-256.
 # Never decrypts or writes plaintext data.
 "${AWS_BIN}" s3api get-object \
-  --endpoint-url "${R2_ENDPOINT}" \
-  --bucket "${R2_BUCKET}" \
+  --endpoint-url "${TIGRIS_ENDPOINT}" \
+  --bucket "${TIGRIS_BUCKET}" \
   --key "${OBJECT_KEY}" \
   "${VERIFY_FILE}" >/dev/null
 
