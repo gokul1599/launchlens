@@ -40,6 +40,7 @@ runs:
     - name: Install LaunchLens dependencies and Chromium
       shell: bash
       run: |
+        set -euo pipefail
         npm ci
         npm run build --workspace=@launchlens/shared
         npm run build --workspace=@launchlens/recommendation-engine
@@ -52,20 +53,154 @@ runs:
     - name: Run LaunchLens scan
       id: scan
       shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_MAX_PAGES: ${{ inputs.max-pages }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
       run: |
-        ARGS=(scan "${{ inputs.url }}" --format "${{ inputs.format }}" --output "${{ inputs.output-dir }}" --max-pages "${{ inputs.max-pages }}" --timeout "${{ inputs.timeout }}" --verbose)
-        if [ -n "${{ inputs.fail-on }}" ]; then
-          ARGS+=(--fail-on "${{ inputs.fail-on }}")
+        set -euo pipefail
+
+        if [ -z "${INPUT_URL}" ]; then
+          echo "::error::Input 'url' must not be empty."
+          exit 2
         fi
+
+        if ! [[ "${INPUT_MAX_PAGES}" =~ ^[0-9]+$ ]] || [ "${INPUT_MAX_PAGES}" -lt 1 ] || [ "${INPUT_MAX_PAGES}" -gt 20 ]; then
+          echo "::error::Input 'max-pages' must be an integer between 1 and 20."
+          exit 2
+        fi
+
+        if ! [[ "${INPUT_TIMEOUT}" =~ ^[0-9]+$ ]] || [ "${INPUT_TIMEOUT}" -lt 5000 ] || [ "${INPUT_TIMEOUT}" -gt 120000 ]; then
+          echo "::error::Input 'timeout' must be an integer between 5000 and 120000."
+          exit 2
+        fi
+
+        if [ -z "${INPUT_OUTPUT_DIR}" ] || [[ "${INPUT_OUTPUT_DIR}" == *$'\n'* ]] || [[ "${INPUT_OUTPUT_DIR}" == *$'\r'* ]]; then
+          echo "::error::Input 'output-dir' must be a non-empty relative path without newlines."
+          exit 2
+        fi
+
+        if [[ "${INPUT_OUTPUT_DIR}" == /* ]] || [[ "${INPUT_OUTPUT_DIR}" == \\* ]] || [[ "${INPUT_OUTPUT_DIR}" =~ ^[A-Za-z]: ]]; then
+          echo "::error::Input 'output-dir' must be a workspace-relative path (absolute and UNC paths are not allowed)."
+          exit 2
+        fi
+
+        case "/${INPUT_OUTPUT_DIR}/" in
+          *"/../"*|*"\\..\\"*|*"/..\\"*|*"\\../"*)
+            echo "::error::Input 'output-dir' must not contain parent directory traversal ('..')."
+            exit 2
+            ;;
+        esac
+        if [[ "${INPUT_OUTPUT_DIR}" == *".."* ]]; then
+          echo "::error::Input 'output-dir' must not contain '..'."
+          exit 2
+        fi
+
+        WORKSPACE_ROOT="${GITHUB_WORKSPACE:-$(pwd -P)}"
+        WORKSPACE_REAL="$(cd "${WORKSPACE_ROOT}" && pwd -P)"
+        CANDIDATE_PATH="${WORKSPACE_REAL}/${INPUT_OUTPUT_DIR}"
+        CHECK_DIR="${CANDIDATE_PATH}"
+        SUFFIX=""
+        while [ ! -e "${CHECK_DIR}" ] && [ ! -L "${CHECK_DIR}" ]; do
+          NEXT_DIR="${CHECK_DIR%/*}"
+          if [ -z "${NEXT_DIR}" ] || [ "${NEXT_DIR}" = "${CHECK_DIR}" ]; then
+            echo "::error::Input 'output-dir' could not be resolved inside workspace."
+            exit 2
+          fi
+          SUFFIX="/${CHECK_DIR##*/}${SUFFIX}"
+          CHECK_DIR="${NEXT_DIR}"
+        done
+        if [ -L "${CHECK_DIR}" ] && [ ! -e "${CHECK_DIR}" ]; then
+          echo "::error::Input 'output-dir' points through a broken symlink."
+          exit 2
+        fi
+        EXISTING_REAL="$(cd "${CHECK_DIR}" && pwd -P)"
+        RESOLVED_OUTPUT_DIR="${EXISTING_REAL}${SUFFIX}"
+        case "${RESOLVED_OUTPUT_DIR}" in
+          "${WORKSPACE_REAL}"|"${WORKSPACE_REAL}/"*) ;;
+          *)
+            echo "::error::Input 'output-dir' resolves outside GITHUB_WORKSPACE."
+            exit 2
+            ;;
+        esac
+
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          {
+            echo "output-dir<<__LAUNCHLENS_EOF__"
+            printf '%s\n' "${INPUT_OUTPUT_DIR}"
+            echo "__LAUNCHLENS_EOF__"
+          } >> "${GITHUB_OUTPUT}"
+        fi
+
+        if [ -z "${INPUT_FORMAT}" ]; then
+          echo "::error::Input 'format' must include at least one allowed format (json, html, pdf)."
+          exit 2
+        fi
+        REST="${INPUT_FORMAT},"
+        FORMAT_TOKENS=()
+        while [ -n "${REST}" ]; do
+          PART="${REST%%,*}"
+          REST="${REST#*,}"
+          FORMAT_TOKENS+=("${PART}")
+        done
+        if [ "${#FORMAT_TOKENS[@]}" -eq 0 ]; then
+          echo "::error::Input 'format' must include at least one allowed format (json, html, pdf)."
+          exit 2
+        fi
+        NORMALIZED_FORMATS=""
+        for RAW_FMT in "${FORMAT_TOKENS[@]}"; do
+          FMT="$(printf '%s' "${RAW_FMT}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          case "${FMT}" in
+            json|html|pdf)
+              if [ -z "${NORMALIZED_FORMATS}" ]; then
+                NORMALIZED_FORMATS="${FMT}"
+              else
+                NORMALIZED_FORMATS="${NORMALIZED_FORMATS},${FMT}"
+              fi
+              ;;
+            *)
+              echo "::error::Invalid format in input 'format'. Allowed values: json, html, pdf."
+              exit 2
+              ;;
+          esac
+        done
+
+        ARGS=(
+          scan
+          "${INPUT_URL}"
+          --format "${NORMALIZED_FORMATS}"
+          --output "${INPUT_OUTPUT_DIR}"
+          --max-pages "${INPUT_MAX_PAGES}"
+          --timeout "${INPUT_TIMEOUT}"
+          --verbose
+        )
+
+        if [ -n "${INPUT_FAIL_ON}" ]; then
+          FAIL_ON_LOWER="$(printf '%s' "${INPUT_FAIL_ON}" | tr '[:upper:]' '[:lower:]')"
+          case "${FAIL_ON_LOWER}" in
+            critical|high|medium|low)
+              ARGS+=(--fail-on "${FAIL_ON_LOWER}")
+              ;;
+            *)
+              echo "::error::Invalid input 'fail-on'. Allowed values: critical, high, medium, low."
+              exit 2
+              ;;
+          esac
+        fi
+
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          ARGS+=(--summary "$GITHUB_STEP_SUMMARY")
+          ARGS+=(--summary "${GITHUB_STEP_SUMMARY}")
         fi
+
         node packages/cli/dist/index.js "${ARGS[@]}"
 
     - name: Upload LaunchLens reports
-      if: always()
+      if: always() && steps.scan.outputs.output-dir != ''
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: launchlens-reports
-        path: ${{ inputs.output-dir }}
+        path: ${{ steps.scan.outputs.output-dir }}
         retention-days: 14
