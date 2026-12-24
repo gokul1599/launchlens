@@ -47,7 +47,7 @@ runs:
         npm run build --workspace=@launchlens/audit-engines
         npm run build --workspace=@launchlens/report-generator
         npm run build --workspace=@launchlens/scanner
-        npm run build --workspace=@launchlens/cli
+        npm run build --workspace=@launchlens/cli-local
         npx playwright install chromium
 
     - name: Run LaunchLens scan
@@ -195,7 +195,7 @@ runs:
           ARGS+=(--summary "${GITHUB_STEP_SUMMARY}")
         fi
 
-        node packages/cli/dist/index.js "${ARGS[@]}"
+        node packages/cli-local/dist/index.js "${ARGS[@]}"
 
     - name: Upload LaunchLens reports
       if: always() && steps.scan.outputs.output-dir != ''

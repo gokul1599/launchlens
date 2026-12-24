@@ -80,8 +80,9 @@ describe("LaunchLens CLI Batch 2 — Config, Output & Packaging", () => {
     assert.equal(valid.failOnScoreBelow, 75);
 
     assert.throws(() => validateConfigObject({ unknownOption: true }), LaunchLensApiError);
+    assert.throws(() => validateConfigObject({ mode: "local" }), /cli-local/);
     assert.throws(() => validateConfigObject({ apiKey: "secret" }), /Never store API keys/);
-    assert.throws(() => validateConfigObject({ groqApiKey: "gsk_x" }), /Never store API keys/);
+    assert.throws(() => validateConfigObject({ groqApiKey: "placeholder-not-a-real-key" }), /Never store API keys/);
     assert.throws(() => validateConfigObject({ accessToken: "tok" }), /Never store API keys/);
     assert.throws(() => validateConfigObject({ maxPages: 0 }), LaunchLensApiError);
     assert.throws(() => validateConfigObject({ maxPages: 21 }), LaunchLensApiError);
@@ -111,10 +112,10 @@ describe("LaunchLens CLI Batch 2 — Config, Output & Packaging", () => {
       assert.equal(discovered.config.maxPages, 3);
 
       const explicitPath = path.join(tmpDir, "custom config.json");
-      await writeFile(explicitPath, JSON.stringify({ mode: "local", timeout: 15000 }), "utf8");
+      await writeFile(explicitPath, JSON.stringify({ mode: "remote", timeout: 15000 }), "utf8");
       const explicit = await loadConfigFile({ cwd: tmpDir, explicitPath: "custom config.json" });
       assert.equal(explicit.sourcePath, explicitPath);
-      assert.equal(explicit.config.mode, "local");
+      assert.equal(explicit.config.mode, "remote");
       assert.equal(explicit.config.timeout, 15000);
 
       await assert.rejects(
@@ -201,7 +202,7 @@ describe("LaunchLens CLI Batch 2 — Config, Output & Packaging", () => {
     }
   });
 
-  it("has valid npm packaging metadata and Node >=22 engine declaration", async () => {
+  it("has standalone npm metadata with zero internal workspace or Playwright dependencies", async () => {
     const pkgPath = path.resolve("packages/cli/package.json");
     const pkg = JSON.parse(await readFile(pkgPath, "utf8")) as {
       name: string;
@@ -211,6 +212,7 @@ describe("LaunchLens CLI Batch 2 — Config, Output & Packaging", () => {
       engines: { node: string };
       license: string;
       publishConfig: { access: string };
+      dependencies?: Record<string, string>;
     };
     assert.equal(pkg.name, "@launchlens/cli");
     assert.equal(pkg.engines.node, ">=22");
@@ -219,5 +221,45 @@ describe("LaunchLens CLI Batch 2 — Config, Output & Packaging", () => {
     assert.ok(pkg.files.includes("README.md"));
     assert.equal(pkg.license, "Apache-2.0");
     assert.equal(pkg.publishConfig.access, "public");
+
+    const deps = pkg.dependencies ?? {};
+    for (const [depName, depVersion] of Object.entries(deps)) {
+      assert.ok(
+        !depName.startsWith("@launchlens/"),
+        `Unexpected internal workspace dependency: ${depName}`,
+      );
+      assert.ok(
+        !depName.includes("playwright"),
+        `Unexpected Playwright dependency: ${depName}`,
+      );
+      assert.notEqual(depVersion, "*", `Wildcard dependency not allowed: ${depName}`);
+    }
+    assert.deepEqual(Object.keys(deps), ["commander"]);
+
+    const distFiles = [
+      "api-client.js",
+      "config.js",
+      "index.js",
+      "output.js",
+      "types.js",
+      "api-client.d.ts",
+      "config.d.ts",
+      "index.d.ts",
+      "output.d.ts",
+      "types.d.ts",
+    ];
+    for (const file of distFiles) {
+      const content = await readFile(path.resolve("packages/cli/dist", file), "utf8");
+      assert.doesNotMatch(
+        content,
+        /(?:from\s+|import\s*\(\s*)["']@launchlens\//,
+        `Compiled artifact ${file} must not import @launchlens/* workspace packages`,
+      );
+      assert.doesNotMatch(
+        content,
+        /@launchlens\/(?:shared|scanner|report-generator|database|audit-engines|recommendation-engine|web|worker)/,
+        `Compiled artifact ${file} must not reference private @launchlens/* packages`,
+      );
+    }
   });
 });

@@ -2,7 +2,7 @@
   "name": "@launchlens/cli",
   "version": "0.1.0",
   "private": false,
-  "description": "LaunchLens CLI — Scan websites for performance, accessibility, SEO, broken links, mobile, and security.",
+  "description": "LaunchLens CLI — Hosted website quality scanning for performance, accessibility, SEO, broken links, mobile, and security.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -49,9 +49,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@launchlens/report-generator": "*",
-    "@launchlens/scanner": "*",
-    "@launchlens/shared": "*",
     "commander": "^15.1.0"
   }
 }

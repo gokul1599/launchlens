@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ScanReport } from "@launchlens/shared";
+import type { ScanReport } from "./types.js";
 import { LaunchLensApiError } from "./api-client.js";
 import type { CliOutputFormat } from "./config.js";
 

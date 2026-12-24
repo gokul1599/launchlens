@@ -19,7 +19,8 @@
   "scripts": {
     "dev": "npm run dev --workspace=@launchlens/web",
     "dev:worker": "npm run dev --workspace=@launchlens/worker",
-    "build": "npm run build --workspace=@launchlens/shared && npm run build --workspace=@launchlens/recommendation-engine && npm run build --workspace=@launchlens/database && npm run build --workspace=@launchlens/audit-engines && npm run build --workspace=@launchlens/report-generator && npm run build --workspace=@launchlens/scanner && npm run build --workspace=@launchlens/cli && npm run build --workspace=@launchlens/worker && npm run build --workspace=@launchlens/web",
+    "cli:local": "node packages/cli-local/dist/index.js",
+    "build": "npm run build --workspace=@launchlens/shared && npm run build --workspace=@launchlens/recommendation-engine && npm run build --workspace=@launchlens/database && npm run build --workspace=@launchlens/audit-engines && npm run build --workspace=@launchlens/report-generator && npm run build --workspace=@launchlens/scanner && npm run build --workspace=@launchlens/cli && npm run build --workspace=@launchlens/cli-local && npm run build --workspace=@launchlens/worker && npm run build --workspace=@launchlens/web",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "node --test tests/unit/*.test.ts tests/integration/*.test.ts",

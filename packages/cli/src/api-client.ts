@@ -1,4 +1,4 @@
-import type { ScanJobStatus, ScanReport } from "@launchlens/shared";
+import type { ScanJobStatus, ScanReport } from "./types.js";
 
 export const DEFAULT_API_BASE_URL = "https://launchlens-web.vercel.app";
 

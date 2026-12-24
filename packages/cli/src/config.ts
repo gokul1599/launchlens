@@ -90,8 +90,13 @@ export function validateConfigObject(raw: unknown): LaunchLensConfig {
   }
 
   if (record.mode !== undefined) {
+    if (record.mode === "local") {
+      invalidConfig(
+        '"mode": "local" is not supported by the hosted-only @launchlens/cli package. Use "remote" or run @launchlens/cli-local inside the monorepo.',
+      );
+    }
     if (typeof record.mode !== "string" || !ALLOWED_MODES.has(record.mode as CliMode)) {
-      invalidConfig(`"mode" must be "local" or "remote".`);
+      invalidConfig(`"mode" must be "remote".`);
     }
     config.mode = record.mode as CliMode;
   }

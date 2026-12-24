@@ -1,0 +1,61 @@
+name: CLI Cross-Platform Matrix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/cli/**"
+      - "tests/unit/cli-*.test.ts"
+      - ".github/workflows/cli.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/cli/**"
+      - "tests/unit/cli-*.test.ts"
+      - ".github/workflows/cli.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  cli-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ["22"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build hosted CLI
+        run: npm run build --workspace=@launchlens/cli
+
+      - name: Typecheck hosted CLI
+        run: npm run typecheck --workspace=@launchlens/cli
+
+      - name: Run CLI unit tests
+        run: node --test tests/unit/cli-api-client.test.ts tests/unit/cli-batch2.test.ts
+
+      - name: Pack and smoke-test isolated tarball install
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${PACK_DIR}"' EXIT
+          TARBALL="$(npm pack --workspace=@launchlens/cli --pack-destination "${PACK_DIR}" | tail -n 1)"
+          TEST_DIR="$(mktemp -d)"
+          trap 'rm -rf "${PACK_DIR}" "${TEST_DIR}"' EXIT
+          cd "${TEST_DIR}"
+          npm init -y >/dev/null
+          npm install "${PACK_DIR}/${TARBALL}" --no-audit --no-fund
+          npx launchlens --version
+          npx launchlens version

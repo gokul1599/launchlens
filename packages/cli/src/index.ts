@@ -4,19 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
-  SCORING_VERSION,
-  SeveritySchema,
-  meetsFailThreshold,
-  type ScanReport,
-  type Severity,
-} from "@launchlens/shared";
-import { runWebsiteScan } from "@launchlens/scanner";
-import {
-  generateHtmlReport,
-  generateJsonReport,
-  generatePdfReport,
-} from "@launchlens/report-generator";
-import {
   DEFAULT_API_BASE_URL,
   LaunchLensApiClient,
   LaunchLensApiError,
@@ -36,6 +23,13 @@ import {
   shouldUseColor,
   writeOutputFileSafely,
 } from "./output.js";
+import {
+  BUNDLED_SCORING_COMPATIBILITY_VERSION,
+  isValidSeverity,
+  meetsSeverityThreshold,
+  type ScanReport,
+  type Severity,
+} from "./types.js";
 
 export { buildMarkdownSummary, formatReportSummary, getServerScoringVersion };
 
@@ -54,7 +48,7 @@ export function evaluateQualityGates(
 ): string[] {
   const failures: string[] = [];
 
-  if (gates.failOn && meetsFailThreshold(report.findings, gates.failOn)) {
+  if (gates.failOn && meetsSeverityThreshold(report.findings, gates.failOn)) {
     failures.push(`One or more findings meet severity threshold "${gates.failOn}".`);
   }
 
@@ -105,9 +99,8 @@ function parseScoreOption(raw: string | undefined, flagName: string): number | u
 function printReportSummary(
   report: ScanReport,
   stream: NodeJS.WriteStream = process.stdout,
-  isRemote = false,
 ): void {
-  stream.write(formatReportSummary(report, isRemote));
+  stream.write(formatReportSummary(report, true));
 }
 
 const program = new Command();
@@ -122,7 +115,7 @@ program
   .description("Display CLI version, compatibility info, and runtime details")
   .action(() => {
     console.log(`LaunchLens CLI v${CLI_VERSION}`);
-    console.log(`Bundled Scoring Compatibility Version: ${SCORING_VERSION}`);
+    console.log(`Bundled Scoring Compatibility Version: ${BUNDLED_SCORING_COMPATIBILITY_VERSION}`);
     console.log(`Default Hosted API URL: ${DEFAULT_API_BASE_URL}`);
     console.log(`Node.js Version: ${process.version}`);
   });
@@ -131,15 +124,15 @@ const scanCommand = program
   .command("scan")
   .argument("<url>", "Website URL to scan")
   .option("--config <path>", "Path to launchlens.config.json")
-  .option("--remote", "Run scan using the hosted LaunchLens API", false)
+  .option("--remote", "Run scan using the hosted LaunchLens API (default)", true)
   .option("--format <formats>", "Output format(s): table, json, html, pdf", "json")
   .option("--output <path>", "Output file path (single format), directory, or '-' for stdout", "./reports")
   .option("--force", "Overwrite existing output files", false)
   .option("--pages <n>", "Alias for --max-pages")
   .option("--max-pages <n>", "Maximum internal pages to scan", "5")
-  .option("--wait", "Wait for remote scan completion", true)
-  .option("--timeout <ms>", "Navigation timeout (local) or wait timeout (remote) in ms", "30000")
-  .option("--ai-summary", "Request optional AI executive summary (remote mode)", false)
+  .option("--wait", "Wait for scan completion", true)
+  .option("--timeout <ms>", "Polling wait timeout in ms", "180000")
+  .option("--ai-summary", "Request optional AI executive summary", false)
   .option(
     "--fail-on <severity>",
     "Exit with code 1 if findings meet severity (critical|high|medium|low)",
@@ -147,8 +140,6 @@ const scanCommand = program
   .option("--fail-on-score-below <score>", "Exit with code 1 if overall score is below threshold (0-100)")
   .option("--fail-on-a11y-below <score>", "Exit with code 1 if accessibility score is below threshold (0-100)")
   .option("--fail-on-incomplete", "Exit with code 1 if scan completes with warnings/incomplete coverage", false)
-  .option("--no-lighthouse", "Skip Lighthouse performance audit (local mode)")
-  .option("--allow-local", "Allow scanning localhost/private network (local dev only)", false)
   .option("--summary <file>", "Write a Markdown summary to the specified file (e.g. GITHUB_STEP_SUMMARY)")
   .option("--verbose", "Print progress logs", false)
   .action(
@@ -169,8 +160,6 @@ const scanCommand = program
         failOnScoreBelow?: string;
         failOnA11yBelow?: string;
         failOnIncomplete: boolean;
-        lighthouse: boolean;
-        allowLocal: boolean;
         summary?: string;
         verbose: boolean;
       },
@@ -191,13 +180,6 @@ const scanCommand = program
       }
 
       // Precedence: CLI arguments > environment variables > config file > defaults
-      const isRemote =
-        src("remote") === "cli"
-          ? opts.remote
-          : fileConfig.mode !== undefined
-            ? fileConfig.mode === "remote"
-            : false;
-
       const rawPages =
         src("pages") === "cli" && opts.pages !== undefined
           ? opts.pages
@@ -250,7 +232,11 @@ const scanCommand = program
       const outputTarget =
         src("output") === "cli" ? opts.output : fileConfig.output ?? opts.output;
       const isStdoutMode = outputTarget.trim() === "-";
-      if (isStdoutMode && (effectiveFormats.length !== 1 || (effectiveFormats[0] !== "json" && effectiveFormats[0] !== "table"))) {
+      if (
+        isStdoutMode &&
+        (effectiveFormats.length !== 1 ||
+          (effectiveFormats[0] !== "json" && effectiveFormats[0] !== "table"))
+      ) {
         console.error('Output "-" (stdout) is supported only for single format "json" or "table".');
         process.exitCode = 2;
         return;
@@ -263,13 +249,13 @@ const scanCommand = program
       let failThreshold: Severity | undefined;
       const rawFailOn = src("failOn") === "cli" ? opts.failOn : fileConfig.failOn;
       if (rawFailOn) {
-        const parsed = SeveritySchema.safeParse(rawFailOn.toLowerCase());
-        if (!parsed.success) {
-          console.error(`Invalid --fail-on severity "${rawFailOn}".`);
+        const lower = rawFailOn.toLowerCase();
+        if (!isValidSeverity(lower) || lower === "info") {
+          console.error(`Invalid --fail-on severity "${rawFailOn}". Expected critical|high|medium|low.`);
           process.exitCode = 2;
           return;
         }
-        failThreshold = parsed.data;
+        failThreshold = lower;
       }
 
       let gates: QualityGateOptions;
@@ -298,233 +284,102 @@ const scanCommand = program
       const apiUrl =
         process.env.LAUNCHLENS_API_URL ?? fileConfig.apiUrl ?? DEFAULT_API_BASE_URL;
 
-      if (isRemote) {
-        const client = new LaunchLensApiClient({ baseUrl: apiUrl });
-        const ac = new AbortController();
-        let createdJobId: string | undefined;
-        let createdToken: string | undefined;
-        let sigintHandled = false;
+      let client: LaunchLensApiClient;
+      try {
+        client = new LaunchLensApiClient({ baseUrl: apiUrl });
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 2;
+        return;
+      }
 
-        const onSigint = () => {
-          if (sigintHandled) return;
-          sigintHandled = true;
-          process.stderr.write("\nCancelling remote scan...\n");
-          ac.abort();
-          if (createdJobId && createdToken) {
-            void client.cancelScan(createdJobId, createdToken).then((confirmed) => {
-              process.stderr.write(
-                confirmed
-                  ? "Remote scan cancellation confirmed.\n"
-                  : "Unable to confirm remote scan cancellation.\n",
-              );
-              process.exitCode = 1;
-            });
-          } else {
+      const ac = new AbortController();
+      let createdJobId: string | undefined;
+      let createdToken: string | undefined;
+      let sigintHandled = false;
+
+      const onSigint = () => {
+        if (sigintHandled) return;
+        sigintHandled = true;
+        process.stderr.write("\nCancelling remote scan...\n");
+        ac.abort();
+        if (createdJobId && createdToken) {
+          void client.cancelScan(createdJobId, createdToken).then((confirmed) => {
+            process.stderr.write(
+              confirmed
+                ? "Remote scan cancellation confirmed.\n"
+                : "Unable to confirm remote scan cancellation.\n",
+            );
             process.exitCode = 1;
-          }
-        };
-        process.once("SIGINT", onSigint);
+          });
+        } else {
+          process.exitCode = 1;
+        }
+      };
+      process.once("SIGINT", onSigint);
 
+      try {
+        let targetHost = url;
         try {
-          let targetHost = url;
-          try {
-            targetHost = new URL(url).hostname;
-          } catch {
-            // Keep raw label for server validation
-          }
-          process.stderr.write(
-            `LaunchLens remote scan starting for ${targetHost} (maxPages=${maxPages}, api=${client.baseUrl})...\n`,
-          );
+          targetHost = new URL(url).hostname;
+        } catch {
+          // Keep raw label for server validation
+        }
+        process.stderr.write(
+          `LaunchLens hosted scan starting for ${targetHost} (maxPages=${maxPages}, api=${client.baseUrl})...\n`,
+        );
 
-          const created = await client.createScan({ url, maxPages, signal: ac.signal });
-          createdJobId = created.jobId;
-          createdToken = created.accessToken;
-          process.stderr.write(`Scan job created: ${created.jobId}\n`);
+        const created = await client.createScan({ url, maxPages, signal: ac.signal });
+        createdJobId = created.jobId;
+        createdToken = created.accessToken;
+        process.stderr.write(`Scan job created: ${created.jobId}\n`);
 
-          const waitTimeoutMs = Math.max(timeoutMs, 180_000);
-          let lastState = "";
-          const finalState = await client.pollScanUntilComplete(
-            created.jobId,
-            created.accessToken,
-            {
-              pollIntervalMs: 2000,
-              timeoutMs: waitTimeoutMs,
-              signal: ac.signal,
-              onProgress: (job, elapsedMs) => {
-                const line = `${job.status} (${Math.round(elapsedMs / 1000)}s): ${job.progressMessage}`;
-                if (opts.verbose || line !== lastState) {
-                  process.stderr.write(`[${job.progressStage}] ${line}\n`);
-                  lastState = line;
-                }
-              },
+        const waitTimeoutMs = Math.max(timeoutMs, 180_000);
+        let lastState = "";
+        const finalState = await client.pollScanUntilComplete(
+          created.jobId,
+          created.accessToken,
+          {
+            pollIntervalMs: 2000,
+            timeoutMs: waitTimeoutMs,
+            signal: ac.signal,
+            onProgress: (job, elapsedMs) => {
+              const line = `${job.status} (${Math.round(elapsedMs / 1000)}s): ${job.progressMessage}`;
+              if (opts.verbose || line !== lastState) {
+                process.stderr.write(`[${job.progressStage}] ${line}\n`);
+                lastState = line;
+              }
             },
-          );
+          },
+        );
 
-          if (finalState.job.status !== "completed" || !finalState.report) {
-            console.error(
-              `Remote scan ended with status "${finalState.job.status}": ${redactToken(finalState.job.errorMessage ?? finalState.job.progressMessage, createdToken)}`,
-            );
-            process.exitCode = 1;
-            return;
-          }
-
-          const report = finalState.report;
-          const slug = new URL(report.normalizedUrl).hostname.replace(/[^a-z0-9.-]/gi, "_");
-          const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-          const baseName = `launchlens-${slug}-${timestamp}`;
-          let printedTable = false;
-
-          for (const fmt of effectiveFormats) {
-            if (isStdoutMode) {
-              if (fmt === "json") {
-                const artifact = await client.downloadExport(
-                  created.jobId,
-                  created.accessToken,
-                  "json",
-                  ac.signal,
-                );
-                process.stdout.write(`${new TextDecoder().decode(artifact).trimEnd()}\n`);
-              } else if (fmt === "table") {
-                process.stdout.write(
-                  formatTableReport(report, { isRemote: true, useColor: shouldUseColor() }),
-                );
-                printedTable = true;
-              }
-              continue;
-            }
-
-            if (fmt === "table") {
-              const tableStr = formatTableReport(report, {
-                isRemote: true,
-                useColor: shouldUseColor(),
-              });
-              if (src("output") === "cli" && effectiveFormats.length === 1 && path.extname(outputTarget).toLowerCase() === ".txt") {
-                const outPath = resolveOutputPath(outputTarget, "table", baseName, true);
-                const plainTable = formatTableReport(report, { isRemote: true, useColor: false });
-                await writeOutputFileSafely(outPath, plainTable, { force: opts.force });
-                process.stderr.write(`Saved TABLE report: ${outPath}\n`);
-              } else {
-                process.stdout.write(tableStr);
-                printedTable = true;
-              }
-              continue;
-            }
-
-            const outPath = resolveOutputPath(
-              outputTarget,
-              fmt,
-              baseName,
-              effectiveFormats.length === 1,
-            );
-            const artifact = await client.downloadExport(
-              created.jobId,
-              created.accessToken,
-              fmt,
-              ac.signal,
-            );
-            await writeOutputFileSafely(outPath, artifact, { force: opts.force });
-            process.stderr.write(`Saved ${fmt.toUpperCase()} report: ${outPath}\n`);
-          }
-
-          if (!stdoutJsonOnly && !printedTable) {
-            printReportSummary(report, process.stdout, true);
-          }
-
-          if (aiSummary && !stdoutJsonOnly) {
-            try {
-              const aiRes = await client.requestExecutiveSummary(
-                created.jobId,
-                created.accessToken,
-                ac.signal,
-              );
-              const label = aiRes.aiUsed ? "AI-generated (Groq)" : "Deterministic fallback";
-              console.log(`\nExecutive Summary [${label}]:`);
-              console.log(aiRes.summary.summary);
-              console.log(aiRes.summary.overallAssessment);
-              if (aiRes.summary.topPriorities.length > 0) {
-                console.log("\nTop Priorities:");
-                aiRes.summary.topPriorities.forEach((p, idx) => {
-                  console.log(
-                    `  ${idx + 1}. [${p.priority.toUpperCase()}] ${p.title} (Effort: ${p.estimatedEffort})`,
-                  );
-                });
-              }
-            } catch (aiErr) {
-              process.stderr.write(
-                `AI summary unavailable: ${redactToken(aiErr instanceof Error ? aiErr.message : String(aiErr), createdToken)}\n`,
-              );
-            }
-          }
-
-          if (opts.summary) {
-            await writeFile(opts.summary, buildMarkdownSummary(report), {
-              encoding: "utf8",
-              flag: "a",
-            });
-            process.stderr.write(`Appended Markdown summary: ${opts.summary}\n`);
-          }
-
-          const gateFailures = evaluateQualityGates(report, gates);
-          if (gateFailures.length > 0) {
-            for (const msg of gateFailures) {
-              console.error(`\nQuality gate failed: ${msg}`);
-            }
-            process.exitCode = 1;
-            return;
-          }
-          return;
-        } catch (err) {
-          if (err instanceof LaunchLensApiError) {
-            console.error(redactToken(err.message, createdToken));
-            if (err.kind === "validation") process.exitCode = 2;
-            else if (err.kind === "cancelled") process.exitCode = 1;
-            else process.exitCode = 3;
-            return;
-          }
+        if (finalState.job.status !== "completed" || !finalState.report) {
           console.error(
-            redactToken(err instanceof Error ? err.message : String(err), createdToken),
+            `Remote scan ended with status "${finalState.job.status}": ${redactToken(finalState.job.errorMessage ?? finalState.job.progressMessage, createdToken)}`,
           );
           process.exitCode = 1;
           return;
-        } finally {
-          process.removeListener("SIGINT", onSigint);
         }
-      }
 
-      // Local scanner mode
-      const progressOut = stdoutJsonOnly ? process.stderr : process.stdout;
-      progressOut.write(
-        `LaunchLens scanning ${url} (maxPages=${maxPages}, timeout=${timeoutMs}ms)...\n`,
-      );
+        const report = finalState.report;
+        const slug = new URL(report.normalizedUrl).hostname.replace(/[^a-z0-9.-]/gi, "_");
+        const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const baseName = `launchlens-${slug}-${timestamp}`;
+        let printedTable = false;
 
-      const report = await runWebsiteScan({
-        url,
-        config: {
-          maxPages,
-          timeoutMs,
-          runLighthouse: opts.lighthouse,
-          allowPrivateNetwork: opts.allowLocal,
-        },
-        onProgress: (ev) => {
-          if (opts.verbose) {
-            progressOut.write(`[${ev.stage}] ${ev.message}\n`);
-          }
-        },
-      });
-
-      const slug = new URL(report.normalizedUrl).hostname.replace(/[^a-z0-9.-]/gi, "_");
-      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const baseName = `launchlens-${slug}-${timestamp}`;
-      let printedTable = false;
-
-      try {
         for (const fmt of effectiveFormats) {
           if (isStdoutMode) {
             if (fmt === "json") {
-              process.stdout.write(`${generateJsonReport(report).trimEnd()}\n`);
+              const artifact = await client.downloadExport(
+                created.jobId,
+                created.accessToken,
+                "json",
+                ac.signal,
+              );
+              process.stdout.write(`${new TextDecoder().decode(artifact).trimEnd()}\n`);
             } else if (fmt === "table") {
               process.stdout.write(
-                formatTableReport(report, { isRemote: false, useColor: shouldUseColor() }),
+                formatTableReport(report, { isRemote: true, useColor: shouldUseColor() }),
               );
               printedTable = true;
             }
@@ -533,14 +388,18 @@ const scanCommand = program
 
           if (fmt === "table") {
             const tableStr = formatTableReport(report, {
-              isRemote: false,
+              isRemote: true,
               useColor: shouldUseColor(),
             });
-            if (src("output") === "cli" && effectiveFormats.length === 1 && path.extname(outputTarget).toLowerCase() === ".txt") {
+            if (
+              src("output") === "cli" &&
+              effectiveFormats.length === 1 &&
+              path.extname(outputTarget).toLowerCase() === ".txt"
+            ) {
               const outPath = resolveOutputPath(outputTarget, "table", baseName, true);
-              const plainTable = formatTableReport(report, { isRemote: false, useColor: false });
+              const plainTable = formatTableReport(report, { isRemote: true, useColor: false });
               await writeOutputFileSafely(outPath, plainTable, { force: opts.force });
-              console.log(`Saved TABLE report: ${outPath}`);
+              process.stderr.write(`Saved TABLE report: ${outPath}\n`);
             } else {
               process.stdout.write(tableStr);
               printedTable = true;
@@ -554,45 +413,75 @@ const scanCommand = program
             baseName,
             effectiveFormats.length === 1,
           );
-          if (fmt === "json") {
-            await writeOutputFileSafely(outPath, generateJsonReport(report), { force: opts.force });
-            console.log(`Saved JSON report: ${outPath}`);
-          } else if (fmt === "html") {
-            await writeOutputFileSafely(outPath, generateHtmlReport(report), { force: opts.force });
-            console.log(`Saved HTML report: ${outPath}`);
-          } else if (fmt === "pdf") {
-            const pdfBuf = await generatePdfReport(report);
-            await writeOutputFileSafely(outPath, pdfBuf, { force: opts.force });
-            console.log(`Saved PDF report: ${outPath}`);
+          const artifact = await client.downloadExport(
+            created.jobId,
+            created.accessToken,
+            fmt,
+            ac.signal,
+          );
+          await writeOutputFileSafely(outPath, artifact, { force: opts.force });
+          process.stderr.write(`Saved ${fmt.toUpperCase()} report: ${outPath}\n`);
+        }
+
+        if (!stdoutJsonOnly && !printedTable) {
+          printReportSummary(report, process.stdout);
+        }
+
+        if (aiSummary && !stdoutJsonOnly) {
+          try {
+            const aiRes = await client.requestExecutiveSummary(
+              created.jobId,
+              created.accessToken,
+              ac.signal,
+            );
+            const label = aiRes.aiUsed ? "AI-generated (Groq)" : "Deterministic fallback";
+            console.log(`\nExecutive Summary [${label}]:`);
+            console.log(aiRes.summary.summary);
+            console.log(aiRes.summary.overallAssessment);
+            if (aiRes.summary.topPriorities.length > 0) {
+              console.log("\nTop Priorities:");
+              aiRes.summary.topPriorities.forEach((p, idx) => {
+                console.log(
+                  `  ${idx + 1}. [${p.priority.toUpperCase()}] ${p.title} (Effort: ${p.estimatedEffort})`,
+                );
+              });
+            }
+          } catch (aiErr) {
+            process.stderr.write(
+              `AI summary unavailable: ${redactToken(aiErr instanceof Error ? aiErr.message : String(aiErr), createdToken)}\n`,
+            );
           }
+        }
+
+        if (opts.summary) {
+          await writeFile(opts.summary, buildMarkdownSummary(report), {
+            encoding: "utf8",
+            flag: "a",
+          });
+          process.stderr.write(`Appended Markdown summary: ${opts.summary}\n`);
+        }
+
+        const gateFailures = evaluateQualityGates(report, gates);
+        if (gateFailures.length > 0) {
+          for (const msg of gateFailures) {
+            console.error(`\nQuality gate failed: ${msg}`);
+          }
+          process.exitCode = 1;
         }
       } catch (err) {
         if (err instanceof LaunchLensApiError) {
-          console.error(err.message);
-          process.exitCode = 2;
+          console.error(redactToken(err.message, createdToken));
+          if (err.kind === "validation") process.exitCode = 2;
+          else if (err.kind === "cancelled") process.exitCode = 1;
+          else process.exitCode = 3;
           return;
         }
-        throw err;
-      }
-
-      if (!stdoutJsonOnly && !printedTable) {
-        printReportSummary(report, process.stdout, false);
-      }
-
-      if (opts.summary) {
-        await writeFile(opts.summary, buildMarkdownSummary(report), {
-          encoding: "utf8",
-          flag: "a",
-        });
-        progressOut.write(`Appended Markdown summary: ${opts.summary}\n`);
-      }
-
-      const gateFailures = evaluateQualityGates(report, gates);
-      if (gateFailures.length > 0) {
-        for (const msg of gateFailures) {
-          console.error(`\nQuality gate failed: ${msg}`);
-        }
+        console.error(
+          redactToken(err instanceof Error ? err.message : String(err), createdToken),
+        );
         process.exitCode = 1;
+      } finally {
+        process.removeListener("SIGINT", onSigint);
       }
     },
   );

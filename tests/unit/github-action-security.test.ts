@@ -136,12 +136,12 @@ describe("GitHub Actions Security Hardening (Expression Injection Prevention)", 
     const actionPath = path.join(ROOT, ".github", "actions", "launchlens", "action.yml");
     const content = readFileSync(actionPath, "utf8");
     const runBlocks = extractRunBlocks(content);
-    const scanBlock = runBlocks.find((b) => b.includes("node packages/cli/dist/index.js"));
+    const scanBlock = runBlocks.find((b) => b.includes("node packages/cli-local/dist/index.js"));
     assert.ok(scanBlock, "Could not locate scan run: block in action.yml");
 
     // Replace node invocation with a pure-bash argument dumper (avoids needing Linux node inside WSL)
     const testScript = scanBlock.replace(
-      'node packages/cli/dist/index.js "${ARGS[@]}"',
+      'node packages/cli-local/dist/index.js "${ARGS[@]}"',
       'for __a in "${ARGS[@]}"; do printf "ARG:%s\\0" "$__a"; done',
     );
 

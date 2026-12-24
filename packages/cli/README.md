@@ -1,67 +1,63 @@
 # `@launchlens/cli`
 
-Command-line interface for **LaunchLens** — *Don't just launch your website. Know it's ready.*
+Lightweight hosted-scanning CLI for **LaunchLens** — *Don't just launch your website. Know it's ready.*
 
-> **Packaging Status:** Inside the monorepo, `@launchlens/cli` currently uses workspace `"*"` links to `@launchlens/shared`, `@launchlens/scanner`, and `@launchlens/report-generator`. Do **not** publish this manifest directly to npm until internal workspace dependencies are resolved (recommended: split a lightweight hosted-only CLI package with zero Playwright/Chromium requirements).
+This public package runs scans on LaunchLens cloud infrastructure with **zero local Playwright, Chromium, database, or monorepo dependencies**.
 
-## 1. Installation (Monorepo Development)
+> **Local Monorepo Scanning:** Inside the LaunchLens monorepo, full local browser scanning is preserved in the private `@launchlens/cli-local` package (`npm run cli:local -- scan <url>`).
+
+## 1. Installation
 
 ```bash
-npm install
-npm run build --workspace=@launchlens/cli
-node packages/cli/dist/index.js version
+npm install -g @launchlens/cli
+# or run without installing globally:
+npx @launchlens/cli version
 ```
 
-## 2. Supported Node.js Versions
+> **Note:** Until the first public npm publish is completed, install locally from a packed tarball (`npm pack --workspace=@launchlens/cli`).
+
+## 2. Node.js Requirements
 
 - Node.js **`>=22`** (uses native `fetch`, `AbortController`, and `AbortSignal.any`).
 
-## 3. Windows Setup
-
-PowerShell:
-
-```powershell
-node packages/cli/dist/index.js scan https://example.com --remote --pages 3 --format json --output ".\reports\report.json"
-$env:LAUNCHLENS_API_URL = "https://launchlens-web.vercel.app"
-```
-
-Command Prompt (`cmd.exe`):
-
-```cmd
-node packages\cli\dist\index.js scan https://example.com --remote --pages 3 --format json --output ".\reports\report.json"
-set LAUNCHLENS_API_URL=https://launchlens-web.vercel.app
-```
-
-## 4. macOS / Linux Setup
+## 3. Commands
 
 ```bash
-node packages/cli/dist/index.js scan https://example.com --remote --pages 3 --format json --output ./reports/report.json
-LAUNCHLENS_API_URL=https://launchlens-web.vercel.app node packages/cli/dist/index.js scan https://example.com --remote
-```
-
-## 5. Hosted Scanning (`--remote`)
-
-Runs on LaunchLens cloud infrastructure (no local Chromium required):
-
-```bash
-node packages/cli/dist/index.js scan https://example.com --remote --pages 3 --format json --output report.json --ai-summary
+launchlens --version
+launchlens version
+launchlens scan https://example.com
+launchlens scan https://example.com --pages 5
+launchlens scan https://example.com --format json --output report.json
+launchlens scan https://example.com --format html --output report.html
+launchlens scan https://example.com --format pdf --output report.pdf
+launchlens scan https://example.com --format table,json --output ./reports
+launchlens scan https://example.com --ai-summary
 ```
 
 Pipe machine-readable JSON cleanly to `stdout` (progress goes strictly to `stderr`):
 
 ```bash
-node packages/cli/dist/index.js scan https://example.com --remote --format json --output - > report.json
+launchlens scan https://example.com --format json --output - > report.json
 ```
 
-## 6. Local Scanning (Default)
+## 4. API URL Override
 
-Requires Playwright Chromium (`npx playwright install chromium`):
+Override the hosted API base URL with `LAUNCHLENS_API_URL` (default: `https://launchlens-web.vercel.app`):
 
 ```bash
-node packages/cli/dist/index.js scan https://example.com --max-pages 3 --format table,json --output ./reports
+# macOS / Linux
+LAUNCHLENS_API_URL=https://launchlens-web.vercel.app launchlens scan https://example.com
+
+# Windows PowerShell
+$env:LAUNCHLENS_API_URL = "https://launchlens-web.vercel.app"
+launchlens scan https://example.com
+
+# Windows Command Prompt
+set LAUNCHLENS_API_URL=https://launchlens-web.vercel.app
+launchlens scan https://example.com
 ```
 
-## 7. Configuration File (`launchlens.config.json`)
+## 5. Configuration File (`launchlens.config.json`)
 
 LaunchLens automatically discovers `./launchlens.config.json` in the current working directory, or accepts `--config <path>`.
 
@@ -70,7 +66,7 @@ LaunchLens automatically discovers `./launchlens.config.json` in the current wor
   "apiUrl": "https://launchlens-web.vercel.app",
   "mode": "remote",
   "maxPages": 5,
-  "timeout": 30000,
+  "timeout": 180000,
   "formats": ["table", "json"],
   "failOn": "critical",
   "failOnScoreBelow": 75,
@@ -81,17 +77,17 @@ LaunchLens automatically discovers `./launchlens.config.json` in the current wor
 
 **Precedence:** `CLI arguments > environment variables (LAUNCHLENS_API_URL) > config file > defaults`
 
-Unknown fields and secret keys (`apiKey`, `groqApiKey`, `accessToken`, `token`, `secret`, `password`, etc.) are rejected immediately.
+Unknown fields, `mode: "local"`, and secret keys (`apiKey`, `groqApiKey`, `accessToken`, `token`, `secret`, `password`, etc.) are rejected immediately.
 
-## 8. Output Formats & Safe File Handling
+## 6. Output Formats & Safe File Handling
 
 - Supported formats: `table`, `json`, `html`, `pdf` (comma-separated allowed).
 - Single-format file outputs validate extensions (`.json`, `.html`/`.htm`, `.pdf`, `.txt`).
 - Existing files are **never overwritten** unless `--force` is passed.
 - `--output -` emits raw `json` or `table` output directly to `stdout` with no progress messages mixed in.
-- Colors are automatically disabled when output is not a TTY or `NO_COLOR` is set.
+- Colors are disabled automatically when output is not a TTY or `NO_COLOR` is set.
 
-## 9. Quality Gates
+## 7. Quality Gates
 
 | Flag | Effect |
 |---|---|
@@ -100,37 +96,38 @@ Unknown fields and secret keys (`apiKey`, `groqApiKey`, `accessToken`, `token`, 
 | `--fail-on-a11y-below <0-100>` | Exit `1` if accessibility score is below threshold (or unassessed) |
 | `--fail-on-incomplete` | Exit `1` if outcome is `COMPLETED_WITH_WARNINGS` |
 
-Quality gates consume server-returned scores without recalculation. Unassessed scores are never treated as `100`.
+Quality gates use server-returned scores without recalculation. Unassessed scores are never treated as `100`.
 
-## 10. Optional AI Summaries
+## 8. Optional AI Summaries
 
-Pass `--ai-summary` in hosted mode to request an executive summary from `POST /api/scans/[jobId]/explain`. Output clearly labels `[AI-generated (Groq)]` vs `[Deterministic fallback]`.
+Pass `--ai-summary` to request an executive summary from `POST /api/scans/[jobId]/explain`. Output clearly distinguishes `[AI-generated (Groq)]` from `[Deterministic fallback]`. No Groq API key is ever required on developer machines.
 
-## 11. Authentication Model & 12. Capability-Token Handling
+## 9. Security Model
 
-Hosted mode uses **per-scan capability tokens** issued by `POST /api/scans`. Tokens are:
-- Kept strictly in memory for the lifetime of the CLI process.
-- Sent via `Authorization: Bearer` headers only (never in query strings).
-- Never printed, logged, or persisted to disk or output files.
-- Redacted automatically by `redactToken()` on error paths.
+- Uses **per-scan capability tokens** issued by `POST /api/scans`.
+- Tokens stay strictly **in memory**, are sent via `Authorization: Bearer` headers only, are never persisted or printed, and are redacted from errors.
+- SSRF validation and network isolation run server-side.
 
-Account-based `auth login` and reusable API keys are not yet implemented.
-
-## 13. Exit Codes
+## 10. Exit Codes
 
 - `0` — Scan completed and all quality gates passed.
 - `1` — Quality gate failed, scan failed, or scan was cancelled.
 - `2` — Invalid CLI input, config file, output path, or overwrite conflict.
 - `3` — Authentication, rate-limit, timeout, or network error.
 
-## 14. Troubleshooting
+## 11. Local Scanner Development (Monorepo Only)
 
-- **Missing Chromium (local mode):** Run `npx playwright install chromium` or use `--remote`.
-- **`Output file already exists`:** Choose a new path or pass `--force`.
-- **`Server scoring version: unavailable`:** The server report did not include `metadata.scoringVersion`; the CLI never substitutes its bundled compatibility version.
+Full local scanning with Playwright Chromium stays in the private `@launchlens/cli-local` workspace:
+
+```bash
+npm run build --workspace=@launchlens/cli-local
+npx playwright install chromium
+npm run cli:local -- scan https://example.com --max-pages 3 --format json,html --output ./reports
+```
+
+## 12. Troubleshooting
+
+- **`Output file already exists`:** Pick a new path or pass `--force`.
+- **`Server scoring version: unavailable`:** The server report omitted `metadata.scoringVersion`; the CLI never substitutes its bundled compatibility version.
+- **`mode: "local" is not supported`:** Use hosted scanning with `launchlens` or run `npm run cli:local` inside the monorepo.
 - **Rate limit (`429`):** Retry after the delay reported in `Retry-After`.
-
-## 15. Security Limitations
-
-- Local mode runs against your machine's network; `--allow-local` should only be used for trusted local development targets.
-- Hosted mode enforces SSRF validation and IPv4 Sandbox deny policies server-side. See repository `docs/SANDBOX_EXECUTION.md` for current cloud network policy notes.
