@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Intentionally NO actions/checkout step: proves external consumers need no monorepo checkout
-      - name: Run LaunchLens via published v1 major-version tag
+      - name: Run LaunchLens via immutable v1.1.0 tag
         id: launchlens
-        uses: gokul1599/launchlens@v1
+        uses: gokul1599/launchlens@v1.1.0
         with:
           target-url: ${{ inputs.target-url || 'https://example.com/' }}
           max-pages: "1"
