@@ -1,9 +1,15 @@
-import crypto from "node:crypto";
-
 export interface ParsedSentryDsn {
   publicKey: string;
   endpointUrl: string;
   projectId: string;
+}
+
+export interface SentryStackFrame {
+  filename: string;
+  function: string;
+  lineno?: number;
+  colno?: number;
+  in_app: boolean;
 }
 
 export interface ScrubbedErrorEvent {
@@ -12,11 +18,13 @@ export interface ScrubbedErrorEvent {
   platform: "node";
   level: "error" | "warning" | "fatal";
   environment: string;
-  server_name?: undefined;
   exception: {
     values: Array<{
       type: string;
       value: string;
+      stacktrace?: {
+        frames: SentryStackFrame[];
+      };
     }>;
   };
   tags: Record<string, string>;
@@ -48,6 +56,8 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "code",
 ]);
 
+const MAX_STACK_FRAMES = 30;
+
 export function parseSentryDsn(rawDsn?: string): ParsedSentryDsn | null {
   if (!rawDsn || rawDsn.trim().length === 0) return null;
   try {
@@ -59,7 +69,7 @@ export function parseSentryDsn(rawDsn?: string): ParsedSentryDsn | null {
     return {
       publicKey,
       projectId,
-      endpointUrl: `${parsed.protocol}//${parsed.host}/api/${projectId}/store/`,
+      endpointUrl: `${parsed.protocol}//${parsed.host}/api/${projectId}/envelope/`,
     };
   } catch {
     return null;
@@ -101,14 +111,79 @@ export function scrubHeaders(
   const clean: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
     if (v === undefined) continue;
-    const lower = k.toLowerCase();
-    if (SENSITIVE_HEADER_NAMES.has(lower)) {
-      continue;
-    }
+    if (SENSITIVE_HEADER_NAMES.has(k.toLowerCase())) continue;
     const joined = Array.isArray(v) ? v.join(", ") : v;
     clean[k] = scrubSensitiveString(joined);
   }
   return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+/**
+ * Extracts and sanitizes stack frames from Error.stack.
+ * Returns frames ordered oldest -> newest (Sentry convention).
+ */
+export function parseStackFrames(stack?: string): SentryStackFrame[] {
+  if (!stack || typeof stack !== "string") return [];
+  const frames: SentryStackFrame[] = [];
+  const lines = stack.split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith("at ")) continue;
+
+    const withFn = /^at\s+(.*?)\s+\((.+?):(\d+):(\d+)\)$/.exec(line);
+    const bare = /^at\s+(.+?):(\d+):(\d+)$/.exec(line);
+
+    let fnName = "<anonymous>";
+    let filename = "";
+    let lineno: number | undefined;
+    let colno: number | undefined;
+
+    if (withFn) {
+      fnName = withFn[1] ?? "<anonymous>";
+      filename = withFn[2] ?? "";
+      lineno = Number.parseInt(withFn[3] ?? "", 10);
+      colno = Number.parseInt(withFn[4] ?? "", 10);
+    } else if (bare) {
+      filename = bare[1] ?? "";
+      lineno = Number.parseInt(bare[2] ?? "", 10);
+      colno = Number.parseInt(bare[3] ?? "", 10);
+    } else {
+      continue;
+    }
+
+    const safeFile = scrubSensitiveString(filename);
+    const safeFn = scrubSensitiveString(fnName);
+    const inApp = !safeFile.includes("node_modules") && !safeFile.startsWith("node:");
+
+    frames.push({
+      filename: safeFile,
+      function: safeFn,
+      ...(Number.isFinite(lineno) ? { lineno } : {}),
+      ...(Number.isFinite(colno) ? { colno } : {}),
+      in_app: inApp,
+    });
+
+    if (frames.length >= MAX_STACK_FRAMES) break;
+  }
+
+  return frames.reverse();
+}
+
+export function serializeSentryEnvelope(event: ScrubbedErrorEvent): string {
+  const payload = JSON.stringify(event);
+  const byteLength = new TextEncoder().encode(payload).byteLength;
+  const envelopeHeader = JSON.stringify({
+    event_id: event.event_id,
+    sent_at: new Date(event.timestamp * 1000).toISOString(),
+    sdk: { name: "launchlens", version: "1.1.0" },
+  });
+  const itemHeader = JSON.stringify({
+    type: "event",
+    content_type: "application/json",
+    length: byteLength,
+  });
+  return `${envelopeHeader}\n${itemHeader}\n${payload}\n`;
 }
 
 export function buildScrubbedEvent(
@@ -134,9 +209,10 @@ export function buildScrubbedEvent(
   for (const [k, v] of Object.entries(context?.extra ?? {})) {
     safeExtra[k] = typeof v === "string" ? scrubSensitiveString(v) : v;
   }
+  const frames = parseStackFrames(errObj.stack);
 
   return {
-    event_id: crypto.randomUUID().replace(/-/g, ""),
+    event_id: globalThis.crypto.randomUUID().replace(/-/g, ""),
     timestamp: Math.floor(Date.now() / 1000),
     platform: "node",
     level: context?.level ?? "error",
@@ -146,6 +222,7 @@ export function buildScrubbedEvent(
         {
           type: errObj.name || "Error",
           value: scrubSensitiveString(errObj.message || "Unexpected error"),
+          ...(frames.length > 0 ? { stacktrace: { frames } } : {}),
         },
       ],
     },
@@ -164,8 +241,8 @@ export function buildScrubbedEvent(
 }
 
 /**
- * Safely sends a scrubbed error event to Sentry when SENTRY_DSN is configured.
- * Always fails silently so observability issues can never crash LaunchLens.
+ * Safely sends a scrubbed error envelope to Sentry when SENTRY_DSN is configured.
+ * Uses only Web Crypto / Web Fetch APIs so it is Edge- and Node-runtime safe.
  */
 export async function captureServerException(
   error: unknown,
@@ -194,19 +271,20 @@ export async function captureServerException(
     ...context,
     environment: env.VERCEL_ENV ?? env.NODE_ENV ?? "development",
   });
+  const body = serializeSentryEnvelope(event);
 
   const fetchImpl = deps?.fetchImpl ?? globalThis.fetch;
   try {
     const res = await fetchImpl(dsn.endpointUrl, {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": "application/x-sentry-envelope",
         "X-Sentry-Auth": `Sentry sentry_version=7, sentry_key=${dsn.publicKey}, sentry_client=launchlens/1.1.0`,
       },
-      body: JSON.stringify(event),
+      body,
       signal: AbortSignal.timeout(3000),
     });
-    return { sent: res.ok, eventId: res.ok ? event.event_id : undefined };
+    return res.ok ? { sent: true, eventId: event.event_id } : { sent: false };
   } catch {
     return { sent: false };
   }
