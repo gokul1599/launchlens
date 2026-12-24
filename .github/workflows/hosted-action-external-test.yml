@@ -11,6 +11,10 @@ on:
         description: "Include optional AI executive summary"
         required: false
         default: "false"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/hosted-action-external-test.yml"
 
 permissions:
   contents: read
@@ -20,16 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Intentionally NO actions/checkout step: proves external consumers need no monorepo checkout
-      - name: Run LaunchLens via immutable repository SHA
+      - name: Run LaunchLens via published v1 major-version tag
         id: launchlens
-        uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f
+        uses: gokul1599/launchlens@v1
         with:
-          target-url: ${{ inputs.target-url }}
+          target-url: ${{ inputs.target-url || 'https://example.com/' }}
           max-pages: "1"
           format: "json,html,pdf"
           output-dir: "./external-reports"
           fail-on-score-below: "70"
-          ai-summary: ${{ inputs.ai-summary }}
+          ai-summary: ${{ inputs.ai-summary || 'false' }}
 
       - name: Verify Action Outputs
         shell: bash

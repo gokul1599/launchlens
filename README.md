@@ -71,7 +71,7 @@ Run LaunchLens from any GitHub repository using the hosted API — no monorepo c
 ```yaml
 - name: Run LaunchLens Hosted Audit
   id: launchlens
-  uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f # v1.0.0 candidate (use @v1 after tag release)
+  uses: gokul1599/launchlens@v1 # stable v1 major-version release
   with:
     target-url: "https://example.com/"
     max-pages: "3"
