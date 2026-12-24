@@ -35,5 +35,10 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install chromium
 
+      - name: Install pinned age v1.4.0 and verify post-quantum round-trip
+        run: |
+          sudo bash scripts/ops/install-age.sh
+          bash scripts/ops/test-age-pq-roundtrip.sh
+
       - name: Unit and integration tests
         run: npm test

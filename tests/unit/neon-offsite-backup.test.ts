@@ -7,7 +7,10 @@ import { describe, it } from "node:test";
 
 const REPO_ROOT = process.cwd();
 const SCRIPT_PATH = path.join(REPO_ROOT, "scripts", "ops", "backup-neon-to-r2.sh");
+const INSTALL_AGE_SCRIPT = path.join(REPO_ROOT, "scripts", "ops", "install-age.sh");
+const PQ_ROUNDTRIP_SCRIPT = path.join(REPO_ROOT, "scripts", "ops", "test-age-pq-roundtrip.sh");
 const WORKFLOW_PATH = path.join(REPO_ROOT, ".github", "workflows", "neon-offsite-backup.yml");
+const CI_WORKFLOW_PATH = path.join(REPO_ROOT, ".github", "workflows", "ci.yml");
 
 function findBash(): string | null {
   const candidates: string[] =
@@ -60,7 +63,8 @@ const FAKE_DB_PASSWORD = "fake_backup_pw_do_not_use_999";
 const FAKE_DB_URL = `postgresql://launchlens_backup:${FAKE_DB_PASSWORD}@ep-fake.neon.tech:5432/neondb?sslmode=require`;
 const FAKE_R2_SECRET = "fake_r2_secret_value_do_not_use";
 const FAKE_HEARTBEAT_URL = "https://uptime.example.invalid/api/v1/heartbeat/fake-token-xyz";
-const FAKE_AGE_RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+const FAKE_AGE_RECIPIENT = "age1pq1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+const FAKE_LEGACY_X25519_RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
 
 function writeExecutable(filePath: string, content: string): void {
   fs.writeFileSync(filePath, content.replace(/\r\n/g, "\n"), { mode: 0o755 });
@@ -319,10 +323,21 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     }
   });
 
-  it("rejects invalid age recipient and insecure sslmode", () => {
+  it("rejects legacy X25519 recipient, malformed recipient, and insecure sslmode", () => {
+    const legacy = runMockedBackup({
+      envOverrides: { BACKUP_AGE_RECIPIENT: FAKE_LEGACY_X25519_RECIPIENT },
+    });
+    assert.notEqual(legacy.result.status, 0);
+    assert.match(legacy.result.stderr, /post-quantum/i);
+    assert.ok(!legacy.callsLog.includes("pg_dump "));
+    assert.ok(!legacy.callsLog.includes("aws put-object"));
+    assert.ok(!legacy.callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(legacy.remainingTmpEntries, []);
+
     const badAge = runMockedBackup({ envOverrides: { BACKUP_AGE_RECIPIENT: "not-an-age-key" } });
     assert.notEqual(badAge.result.status, 0);
     assert.ok(!badAge.callsLog.includes("pg_dump "));
+    assert.deepEqual(badAge.remainingTmpEntries, []);
 
     const badSsl = runMockedBackup({
       envOverrides: {
@@ -489,8 +504,9 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
 });
 
 describe("Neon offsite backup GitHub Actions workflow", () => {
-  it("enforces scheduling, activation gate, least privilege, SHA pinning, and no plaintext artifacts", () => {
+  it("enforces scheduling, activation gate, pinned age v1.4.0, least privilege, SHA pinning, and no plaintext artifacts", () => {
     const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8");
+    const ciYaml = fs.readFileSync(CI_WORKFLOW_PATH, "utf8");
     assert.match(yaml, /cron:\s*"17 2,14 \* \* \*"/);
     assert.match(yaml, /workflow_dispatch:/);
     assert.match(yaml, /permissions:\s*\n\s*contents:\s*read/);
@@ -499,10 +515,57 @@ describe("Neon offsite backup GitHub Actions workflow", () => {
     assert.match(yaml, /github\.ref == 'refs\/heads\/main'/);
     assert.match(yaml, /vars\.BACKUP_ENABLED == 'true'/);
     assert.match(yaml, /postgresql-client-18/);
+    assert.match(yaml, /scripts\/ops\/install-age\.sh/);
+    assert.ok(!/apt-get install[^\n]*\bage\b/.test(yaml), "Must not install unpinned apt age package");
     assert.match(yaml, /uses:\s*actions\/checkout@[0-9a-f]{40}/);
     assert.ok(!yaml.includes("pull_request:"), "Backup workflow must never trigger on PRs");
     assert.ok(!yaml.includes("set -x"), "Must never enable shell tracing");
     assert.ok(!yaml.includes("upload-artifact"), "Must never upload dumps as workflow artifacts");
     assert.ok(!yaml.includes("AGE-SECRET-KEY-1"), "Must never contain a private age key");
+    assert.ok(!yaml.includes("AGE-SECRET-KEY-PQ-1"), "Must never contain a PQ private age key");
+
+    // CI must verify pinned age v1.4.0 and post-quantum round-trip independently of BACKUP_ENABLED.
+    assert.match(ciYaml, /scripts\/ops\/install-age\.sh/);
+    assert.match(ciYaml, /scripts\/ops\/test-age-pq-roundtrip\.sh/);
+  });
+
+  it("refuses to install age when archive SHA-256 verification fails", { skip: !BASH }, () => {
+    assert.ok(BASH);
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ll-age-sha-test-"));
+    const fakeArchive = path.join(tempDir, "age-v1.4.0-linux-amd64.tar.gz");
+    const installDir = path.join(tempDir, "bin");
+    fs.writeFileSync(fakeArchive, "tampered-archive-bytes");
+
+    const res = spawnSync(BASH, [INSTALL_AGE_SCRIPT], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        TMPDIR: tempDir,
+        INSTALL_DIR: installDir,
+        AGE_ARCHIVE_PATH: fakeArchive,
+        NODE_BIN: process.execPath,
+      },
+    });
+
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /SHA-256 verification failed/i);
+    assert.ok(!fs.existsSync(path.join(installDir, "age")), "Tampered archive must never extract");
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("runs real age PQ round-trip compatibility test when age v1.4.0 is installed", { skip: !BASH }, () => {
+    assert.ok(BASH);
+    const hasAge = spawnSync("age", ["--version"], { encoding: "utf8" });
+    const hasKeygen = spawnSync("age-keygen", ["--version"], { encoding: "utf8" });
+    if (hasAge.status !== 0 || hasKeygen.status !== 0) {
+      // Verified unconditionally in Linux CI via scripts/ops/test-age-pq-roundtrip.sh.
+      return;
+    }
+    const res = spawnSync(BASH, [PQ_ROUNDTRIP_SCRIPT], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /roundtrip=PASS/);
+    assert.match(res.stdout, /cleanup=PASS/);
+    assert.ok(!res.stdout.includes("AGE-SECRET-KEY-PQ-1"));
+    assert.ok(!res.stderr.includes("AGE-SECRET-KEY-PQ-1"));
   });
 });
