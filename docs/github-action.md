@@ -7,7 +7,7 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **No Groq, Vercel, or database credentials required on the runner**
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
-> **Release:** `v1.0.0` and the rolling major tag `v1` are published and both resolve to release commit `d8601baa4a62c81f23e7d153aacffc7f279838c5`. Use `uses: gokul1599/launchlens@v1` for normal adoption, or pin the immutable release commit shown below for strict supply-chain security. This Action is not yet published on the GitHub Marketplace.
+> **Release:** `v1.0.0` and the rolling major tag `v1` are published and both resolve to release commit `d8601baa4a62c81f23e7d153aacffc7f279838c5`. Use `uses: gokul1599/launchlens@v1` for normal adoption, or pin the immutable Action implementation commit shown below for strict supply-chain security. This Action is not yet published on the GitHub Marketplace.
 
 ## Minimal Workflow (`@v1`)
 
@@ -49,7 +49,7 @@ jobs:
 ```yaml
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@d8601baa4a62c81f23e7d153aacffc7f279838c5 # immutable v1.0.0 release commit
+        uses: gokul1599/launchlens@5e94cfdc1959386345a687552f1c928ef7c66e6f # immutable v1.0.0 Action implementation
         with:
           target-url: "https://example.com/"
           max-pages: "3"
