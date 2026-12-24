@@ -119,6 +119,25 @@ PARSE_OUT="$(
       process.stderr.write("ERROR: BACKUP_DATABASE_URL must include host, database, username, and password.\n");
       process.exit(1);
     }
+    if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+      process.stderr.write("ERROR: BACKUP_DATABASE_URL contains an invalid port.\n");
+      process.exit(1);
+    }
+    // Reject CR, LF, NUL, and ASCII control characters to prevent .pgpass line injection.
+    // Never include field values in error messages.
+    const unsafeControl = /[\x00-\x1f\x7f]/;
+    for (const [label, value] of [
+      ["host", host],
+      ["port", port],
+      ["database", db],
+      ["username", user],
+      ["password", password],
+    ]) {
+      if (unsafeControl.test(value)) {
+        process.stderr.write(`ERROR: BACKUP_DATABASE_URL ${label} contains disallowed control characters.\n`);
+        process.exit(1);
+      }
+    }
     const sslmode = (u.searchParams.get("sslmode") || "require").toLowerCase();
     if (sslmode === "disable" || sslmode === "allow" || sslmode === "prefer") {
       process.stderr.write("ERROR: BACKUP_DATABASE_URL must enforce TLS (sslmode=require or stricter).\n");
