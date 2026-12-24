@@ -61,7 +61,7 @@ interface MockEnvOptions {
 
 const FAKE_DB_PASSWORD = "fake_backup_pw_do_not_use_999";
 const FAKE_DB_URL = `postgresql://launchlens_backup:${FAKE_DB_PASSWORD}@ep-fake.neon.tech:5432/neondb?sslmode=require`;
-const FAKE_R2_SECRET = "fake_r2_secret_value_do_not_use";
+const FAKE_TIGRIS_SECRET = "fake_tigris_secret_value_do_not_use";
 const FAKE_HEARTBEAT_URL = "https://uptime.example.invalid/api/v1/heartbeat/fake-token-xyz";
 const FAKE_AGE_RECIPIENT = "age1pq1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
 const FAKE_LEGACY_X25519_RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
@@ -138,7 +138,7 @@ printf 'AGE-ENCRYPTED:%s' "\${data}" > "\${out}"
     `#!/usr/bin/env bash
 set -euo pipefail
 subcmd="$2"
-echo "aws \${subcmd} args=$*" >> "${logFile.replace(/\\/g, "/")}"
+echo "aws \${subcmd} endpoint=\${AWS_ENDPOINT_URL:-} region=\${AWS_REGION:-} args=$*" >> "${logFile.replace(/\\/g, "/")}"
 if [ "\${subcmd}" = "put-object" ]; then
   if [ "${options.awsPutExit ?? 0}" -ne 0 ]; then
     echo "simulated upload error" >&2
@@ -213,10 +213,9 @@ exit 0
     ...process.env,
     TMPDIR: tmpDir,
     BACKUP_DATABASE_URL: FAKE_DB_URL,
-    R2_ACCOUNT_ID: "abc123def456",
-    R2_BUCKET: "launchlens-backups-test",
-    R2_ACCESS_KEY_ID: "fake_r2_key_id",
-    R2_SECRET_ACCESS_KEY: FAKE_R2_SECRET,
+    TIGRIS_BUCKET: "projectlaunchlens",
+    TIGRIS_ACCESS_KEY_ID: "fake_tigris_key_id",
+    TIGRIS_SECRET_ACCESS_KEY: FAKE_TIGRIS_SECRET,
     BACKUP_AGE_RECIPIENT: FAKE_AGE_RECIPIENT,
     BETTERSTACK_BACKUP_HEARTBEAT_URL: FAKE_HEARTBEAT_URL,
     PG_DUMP_BIN: mockPgDump,
@@ -263,8 +262,14 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     const combinedOutput = `${result.stdout}\n${result.stderr}\n${callsLog}`;
     assert.ok(!combinedOutput.includes(FAKE_DB_PASSWORD), "DB password leaked");
     assert.ok(!combinedOutput.includes(FAKE_DB_URL), "DB URL leaked");
-    assert.ok(!combinedOutput.includes(FAKE_R2_SECRET), "R2 secret leaked");
+    assert.ok(!combinedOutput.includes(FAKE_TIGRIS_SECRET), "Tigris secret leaked");
     assert.ok(!combinedOutput.includes(FAKE_HEARTBEAT_URL), "Heartbeat URL leaked");
+
+    // Verify Tigris endpoint, region, and bucket (no R2 fallback).
+    assert.match(callsLog, /endpoint=https:\/\/t3\.storage\.dev/);
+    assert.match(callsLog, /region=auto/);
+    assert.match(callsLog, /--bucket projectlaunchlens/);
+    assert.ok(!combinedOutput.toLowerCase().includes("cloudflare"), "Unexpected Cloudflare R2 reference");
 
     // TLS and restrictive .pgpass enforced.
     assert.match(callsLog, /sslmode=require/);
@@ -306,11 +311,10 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
   it("fails immediately when required secrets are missing and sends no heartbeat", () => {
     for (const missingVar of [
       "BACKUP_DATABASE_URL",
-      "R2_ACCESS_KEY_ID",
-      "R2_SECRET_ACCESS_KEY",
+      "TIGRIS_ACCESS_KEY_ID",
+      "TIGRIS_SECRET_ACCESS_KEY",
       "BETTERSTACK_BACKUP_HEARTBEAT_URL",
-      "R2_ACCOUNT_ID",
-      "R2_BUCKET",
+      "TIGRIS_BUCKET",
       "BACKUP_AGE_RECIPIENT",
     ]) {
       const { result, callsLog, remainingTmpEntries } = runMockedBackup({
@@ -318,6 +322,7 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
       });
       assert.notEqual(result.status, 0, `Expected failure when ${missingVar} is missing`);
       assert.match(result.stderr, new RegExp(missingVar));
+      assert.ok(!callsLog.includes("pg_dump "), `pg_dump must not run when ${missingVar} is missing`);
       assert.ok(!callsLog.includes("heartbeat_called=yes"));
       assert.deepEqual(remainingTmpEntries, []);
     }
@@ -523,6 +528,20 @@ describe("Neon offsite backup GitHub Actions workflow", () => {
     assert.ok(!yaml.includes("upload-artifact"), "Must never upload dumps as workflow artifacts");
     assert.ok(!yaml.includes("AGE-SECRET-KEY-1"), "Must never contain a private age key");
     assert.ok(!yaml.includes("AGE-SECRET-KEY-PQ-1"), "Must never contain a PQ private age key");
+
+    // Backup workflow must use Tigris configuration and contain zero active R2 references.
+    assert.match(yaml, /TIGRIS_ACCESS_KEY_ID/);
+    assert.match(yaml, /TIGRIS_SECRET_ACCESS_KEY/);
+    assert.match(yaml, /TIGRIS_BUCKET/);
+    assert.ok(!yaml.includes("R2_"), "Workflow must not reference R2 variables/secrets");
+    assert.ok(!yaml.toLowerCase().includes("cloudflare"), "Workflow must not reference Cloudflare R2");
+
+    // Backup script must contain zero active R2 references.
+    const scriptContent = fs.readFileSync(SCRIPT_PATH, "utf8");
+    assert.ok(!scriptContent.includes("R2_"), "Backup script must not reference R2 variables/secrets");
+    assert.ok(!scriptContent.toLowerCase().includes("cloudflare"), "Backup script must not reference Cloudflare R2");
+    assert.match(scriptContent, /https:\/\/t3\.storage\.dev/);
+    assert.match(scriptContent, /TIGRIS_REGION="auto"/);
 
     // CI must verify pinned age v1.4.0 and post-quantum round-trip independently of BACKUP_ENABLED.
     assert.match(ciYaml, /scripts\/ops\/install-age\.sh/);

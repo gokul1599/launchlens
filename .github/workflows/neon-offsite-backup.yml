@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   backup:
-    name: Encrypted pg_dump to Cloudflare R2
+    name: Encrypted pg_dump to Tigris
     # Explicit pre-activation safety gate: scheduled and manual runs remain skipped
     # until the owner sets repository variable BACKUP_ENABLED=true after completing
     # all external provisioning prerequisites.
@@ -37,22 +37,20 @@ jobs:
       - name: Validate required secrets and variables
         env:
           BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TIGRIS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_ACCESS_KEY_ID }}
+          TIGRIS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_SECRET_ACCESS_KEY }}
           BETTERSTACK_BACKUP_HEARTBEAT_URL: ${{ secrets.BETTERSTACK_BACKUP_HEARTBEAT_URL }}
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          TIGRIS_BUCKET: ${{ vars.TIGRIS_BUCKET }}
           BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
         run: |
           set -euo pipefail
           missing=0
           for name in \
             BACKUP_DATABASE_URL \
-            R2_ACCESS_KEY_ID \
-            R2_SECRET_ACCESS_KEY \
+            TIGRIS_ACCESS_KEY_ID \
+            TIGRIS_SECRET_ACCESS_KEY \
             BETTERSTACK_BACKUP_HEARTBEAT_URL \
-            R2_ACCOUNT_ID \
-            R2_BUCKET \
+            TIGRIS_BUCKET \
             BACKUP_AGE_RECIPIENT; do
             if [ -z "${!name:-}" ]; then
               echo "ERROR: Missing required configuration: ${name}" >&2
@@ -80,14 +78,13 @@ jobs:
           /usr/local/bin/age --version
           aws --version
 
-      - name: Run encrypted backup to Cloudflare R2
+      - name: Run encrypted backup to Tigris
         env:
           BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TIGRIS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_ACCESS_KEY_ID }}
+          TIGRIS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_SECRET_ACCESS_KEY }}
           BETTERSTACK_BACKUP_HEARTBEAT_URL: ${{ secrets.BETTERSTACK_BACKUP_HEARTBEAT_URL }}
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          TIGRIS_BUCKET: ${{ vars.TIGRIS_BUCKET }}
           BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
           BACKUP_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           PG_DUMP_BIN: /usr/lib/postgresql/18/bin/pg_dump
