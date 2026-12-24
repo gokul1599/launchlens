@@ -1,0 +1,74 @@
+name: "LaunchLens Hosted Website Quality Scan"
+description: "Audit a website via LaunchLens hosted infrastructure — no Playwright, Chromium, or monorepo checkout required."
+branding:
+  icon: "check-circle"
+  color: "teal"
+
+inputs:
+  target-url:
+    description: "Target website URL to scan (http:// or https://)"
+    required: true
+  api-url:
+    description: "Hosted LaunchLens API base URL"
+    required: false
+    default: "https://launchlens-web.vercel.app"
+  max-pages:
+    description: "Maximum internal pages to scan (1-20)"
+    required: false
+    default: "5"
+  timeout:
+    description: "Maximum polling wait timeout in milliseconds (10000-600000)"
+    required: false
+    default: "180000"
+  wait:
+    description: "Wait for scan completion before exiting"
+    required: false
+    default: "true"
+  format:
+    description: "Comma-separated report formats to download (json,html,pdf)"
+    required: false
+    default: "json,html"
+  output-dir:
+    description: "Workspace-relative directory for exported report artifacts"
+    required: false
+    default: "./launchlens-reports"
+  fail-on:
+    description: "Fail the Action if findings meet severity (critical|high|medium|low)"
+    required: false
+    default: ""
+  fail-on-score-below:
+    description: "Fail the Action if overall score is below threshold (0-100)"
+    required: false
+    default: ""
+  fail-on-a11y-below:
+    description: "Fail the Action if accessibility score is below threshold (0-100)"
+    required: false
+    default: ""
+  fail-on-incomplete:
+    description: "Fail the Action if scan outcome is COMPLETED_WITH_WARNINGS"
+    required: false
+    default: "false"
+  ai-summary:
+    description: "Request optional server-side Groq AI executive summary for GITHUB_STEP_SUMMARY"
+    required: false
+    default: "false"
+
+outputs:
+  job-id:
+    description: "Hosted LaunchLens scan job ID"
+  overall-score:
+    description: "Overall quality score (0-100) or empty if unassessed"
+  accessibility-score:
+    description: "Accessibility category score (0-100) or empty if unassessed"
+  outcome:
+    description: "Scan outcome (COMPLETED, COMPLETED_WITH_WARNINGS, or FAILED)"
+  scoring-version:
+    description: "Server-reported scoring version (empty if unavailable)"
+  report-dir:
+    description: "Validated workspace-relative directory containing downloaded reports"
+  report-url:
+    description: "Safe report URL without capability tokens (empty if unavailable)"
+
+runs:
+  using: "node24"
+  main: "packages/github-action/dist/index.mjs"

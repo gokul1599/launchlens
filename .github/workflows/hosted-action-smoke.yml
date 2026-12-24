@@ -1,0 +1,40 @@
+name: Hosted GitHub Action Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      target-url:
+        description: "Public URL to audit"
+        required: false
+        default: "https://example.com/"
+      ai-summary:
+        description: "Include optional AI executive summary"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Run LaunchLens Hosted Action
+        id: launchlens
+        uses: ./
+        with:
+          target-url: ${{ inputs.target-url }}
+          max-pages: "1"
+          format: "json,html,pdf"
+          output-dir: "./launchlens-hosted-reports"
+          ai-summary: ${{ inputs.ai-summary }}
+
+      - name: Upload LaunchLens Reports
+        if: always() && steps.launchlens.outputs.report-dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: launchlens-hosted-reports
+          path: ${{ steps.launchlens.outputs.report-dir }}
+          retention-days: 7
