@@ -48,8 +48,11 @@ interface MockEnvOptions {
   ageExit?: number;
   awsPutExit?: number;
   awsHeadExit?: number;
+  awsGetExit?: number;
   headSizeOverride?: number;
   headShaOverride?: string;
+  omitHeadSha?: boolean;
+  getBodyOverride?: string;
   envOverrides?: Record<string, string | undefined>;
 }
 
@@ -117,6 +120,8 @@ printf 'AGE-ENCRYPTED:%s' "\${data}" > "\${out}"
 `,
   );
 
+  const uploadedBlob = path.join(tempRoot, "uploaded.blob").replace(/\\/g, "/");
+  const uploadedMeta = path.join(tempRoot, "uploaded.json").replace(/\\/g, "/");
   const mockAws = path.join(binDir, "aws");
   writeExecutable(
     mockAws,
@@ -140,20 +145,37 @@ if [ "\${subcmd}" = "put-object" ]; then
       shift
     fi
   done
+  cp "\${body}" "${uploadedBlob}"
   size="$(wc -c < "\${body}" | tr -d ' ')"
   sha="\${meta#sha256=}"
-  printf '{"size":%s,"sha256":"%s"}' "\${size}" "\${sha}" > "${path.join(tempRoot, "uploaded.json").replace(/\\/g, "/")}"
+  printf '{"size":%s,"sha256":"%s"}' "\${size}" "\${sha}" > "${uploadedMeta}"
   echo '{"ETag":"mock-etag"}'
 elif [ "\${subcmd}" = "head-object" ]; then
   if [ "${options.awsHeadExit ?? 0}" -ne 0 ]; then
     echo "simulated head-object error" >&2
     exit ${options.awsHeadExit ?? 0}
   fi
-  size="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.size));' "${path.join(tempRoot, "uploaded.json").replace(/\\/g, "/")}")"
-  sha="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(d.sha256);' "${path.join(tempRoot, "uploaded.json").replace(/\\/g, "/")}")"
+  size="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.size));' "${uploadedMeta}")"
+  sha="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(d.sha256);' "${uploadedMeta}")"
   if [ -n "${options.headSizeOverride ?? ""}" ]; then size="${options.headSizeOverride}"; fi
   if [ -n "${options.headShaOverride ?? ""}" ]; then sha="${options.headShaOverride}"; fi
-  printf '{"ContentLength":%s,"Metadata":{"sha256":"%s"}}' "\${size}" "\${sha}"
+  if [ "${options.omitHeadSha ? "1" : "0"}" = "1" ]; then
+    printf '{"ContentLength":%s,"Metadata":{}}' "\${size}"
+  else
+    printf '{"ContentLength":%s,"Metadata":{"sha256":"%s"}}' "\${size}" "\${sha}"
+  fi
+elif [ "\${subcmd}" = "get-object" ]; then
+  if [ "${options.awsGetExit ?? 0}" -ne 0 ]; then
+    echo "simulated get-object error" >&2
+    exit ${options.awsGetExit ?? 0}
+  fi
+  dest="\${@: -1}"
+  if [ -n "${options.getBodyOverride ?? ""}" ]; then
+    printf '%s' "${options.getBodyOverride ?? ""}" > "\${dest}"
+  else
+    cp "${uploadedBlob}" "\${dest}"
+  fi
+  echo '{"ETag":"mock-etag"}'
 fi
 `,
   );
@@ -163,7 +185,16 @@ fi
     mockCurl,
     `#!/usr/bin/env bash
 set -euo pipefail
-echo "curl heartbeat_called=yes" >> "${logFile.replace(/\\/g, "/")}"
+echo "curl args=$*" >> "${logFile.replace(/\\/g, "/")}"
+stdin_cfg="$(cat)"
+case "\${stdin_cfg}" in
+  'url = "'*'"')
+    echo "curl heartbeat_called=yes config_via_stdin=yes" >> "${logFile.replace(/\\/g, "/")}"
+    ;;
+  *)
+    echo "curl heartbeat_called=yes config_via_stdin=no" >> "${logFile.replace(/\\/g, "/")}"
+    ;;
+esac
 exit 0
 `,
   );
@@ -230,15 +261,21 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.match(callsLog, /has_pgpass=yes/);
     assert.match(callsLog, /pgpass_perms=600/);
 
-    // Verify ordering: pg_dump and age (streamed pipeline) complete before put-object -> head-object -> heartbeat.
+    // Verify ordering: pg_dump and age (streamed pipeline) complete before put-object -> head-object -> get-object -> heartbeat.
     const dumpIdx = callsLog.indexOf("pg_dump ");
     const ageIdx = callsLog.indexOf("age ");
     const putIdx = callsLog.indexOf("aws put-object");
     const headIdx = callsLog.indexOf("aws head-object");
-    const hbIdx = callsLog.indexOf("curl heartbeat_called=yes");
+    const getIdx = callsLog.indexOf("aws get-object");
+    const hbIdx = callsLog.indexOf("curl heartbeat_called=yes config_via_stdin=yes");
     assert.ok(dumpIdx >= 0 && ageIdx >= 0, "Expected both pg_dump and age to run");
+    assert.match(callsLog, /curl args=.*--config -/);
     assert.ok(
-      putIdx > dumpIdx && putIdx > ageIdx && headIdx > putIdx && hbIdx > headIdx,
+      putIdx > dumpIdx &&
+        putIdx > ageIdx &&
+        headIdx > putIdx &&
+        getIdx > headIdx &&
+        hbIdx > getIdx,
       `Unexpected call order:\n${callsLog}`,
     );
 
@@ -315,11 +352,18 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.deepEqual(remainingTmpEntries, []);
   });
 
-  it("aborts without heartbeat on remote verification failure (head/size/checksum)", () => {
+  it("aborts without heartbeat on remote verification failure (head/size/checksum/get)", () => {
     const headFail = runMockedBackup({ awsHeadExit: 1 });
     assert.notEqual(headFail.result.status, 0);
     assert.ok(!headFail.callsLog.includes("heartbeat_called=yes"));
     assert.deepEqual(headFail.remainingTmpEntries, []);
+
+    const missingSha = runMockedBackup({ omitHeadSha: true });
+    assert.notEqual(missingSha.result.status, 0);
+    assert.match(missingSha.result.stderr, /metadata is missing/i);
+    assert.ok(!missingSha.callsLog.includes("aws get-object"));
+    assert.ok(!missingSha.callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(missingSha.remainingTmpEntries, []);
 
     const sizeMismatch = runMockedBackup({ headSizeOverride: 1 });
     assert.notEqual(sizeMismatch.result.status, 0);
@@ -332,11 +376,42 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.match(shaMismatch.result.stderr, /SHA-256 metadata mismatch/i);
     assert.ok(!shaMismatch.callsLog.includes("heartbeat_called=yes"));
     assert.deepEqual(shaMismatch.remainingTmpEntries, []);
+
+    const getFail = runMockedBackup({ awsGetExit: 1 });
+    assert.notEqual(getFail.result.status, 0);
+    assert.ok(!getFail.callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(getFail.remainingTmpEntries, []);
+
+    const getSizeMismatch = runMockedBackup({ getBodyOverride: "CORRUPT" });
+    assert.notEqual(getSizeMismatch.result.status, 0);
+    assert.match(getSizeMismatch.result.stderr, /ciphertext size mismatch/i);
+    assert.ok(!getSizeMismatch.callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(getSizeMismatch.remainingTmpEntries, []);
+
+    // Same byte length as "AGE-ENCRYPTED:PGDMP-MOCK-CUSTOM-DUMP-PAYLOAD" (44 bytes) but altered content.
+    const corruptedSameLength = "X".repeat("AGE-ENCRYPTED:PGDMP-MOCK-CUSTOM-DUMP-PAYLOAD".length);
+    const getShaMismatch = runMockedBackup({ getBodyOverride: corruptedSameLength });
+    assert.notEqual(getShaMismatch.result.status, 0);
+    assert.match(getShaMismatch.result.stderr, /ciphertext SHA-256 mismatch/i);
+    assert.ok(!getShaMismatch.callsLog.includes("heartbeat_called=yes"));
+    assert.deepEqual(getShaMismatch.remainingTmpEntries, []);
+  });
+
+  it("rejects heartbeat URL containing newlines without invoking curl", () => {
+    const { result, callsLog, remainingTmpEntries } = runMockedBackup({
+      envOverrides: {
+        BETTERSTACK_BACKUP_HEARTBEAT_URL: "https://uptime.example.invalid/hb\ninjected = true",
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /newline/i);
+    assert.ok(!callsLog.includes("curl "));
+    assert.deepEqual(remainingTmpEntries, []);
   });
 });
 
 describe("Neon offsite backup GitHub Actions workflow", () => {
-  it("enforces scheduling, least privilege, SHA pinning, and no plaintext artifacts", () => {
+  it("enforces scheduling, activation gate, least privilege, SHA pinning, and no plaintext artifacts", () => {
     const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8");
     assert.match(yaml, /cron:\s*"17 2,14 \* \* \*"/);
     assert.match(yaml, /workflow_dispatch:/);
@@ -344,10 +419,12 @@ describe("Neon offsite backup GitHub Actions workflow", () => {
     assert.match(yaml, /cancel-in-progress:\s*false/);
     assert.match(yaml, /timeout-minutes:\s*15/);
     assert.match(yaml, /github\.ref == 'refs\/heads\/main'/);
+    assert.match(yaml, /vars\.BACKUP_ENABLED == 'true'/);
     assert.match(yaml, /postgresql-client-18/);
     assert.match(yaml, /uses:\s*actions\/checkout@[0-9a-f]{40}/);
     assert.ok(!yaml.includes("pull_request:"), "Backup workflow must never trigger on PRs");
     assert.ok(!yaml.includes("set -x"), "Must never enable shell tracing");
     assert.ok(!yaml.includes("upload-artifact"), "Must never upload dumps as workflow artifacts");
+    assert.ok(!yaml.includes("AGE-SECRET-KEY-1"), "Must never contain a private age key");
   });
 });

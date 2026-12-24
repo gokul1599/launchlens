@@ -18,7 +18,13 @@ concurrency:
 jobs:
   backup:
     name: Encrypted pg_dump to Cloudflare R2
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # Explicit pre-activation safety gate: scheduled and manual runs remain skipped
+    # until the owner sets repository variable BACKUP_ENABLED=true after completing
+    # all external provisioning prerequisites.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.BACKUP_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

@@ -61,6 +61,11 @@ if [[ ! "${BETTERSTACK_BACKUP_HEARTBEAT_URL}" =~ ^https:// ]]; then
   exit 1
 fi
 
+if [[ "${BETTERSTACK_BACKUP_HEARTBEAT_URL}" == *$'\n'* || "${BETTERSTACK_BACKUP_HEARTBEAT_URL}" == *$'\r'* ]]; then
+  echo "ERROR: BETTERSTACK_BACKUP_HEARTBEAT_URL must not contain newline characters." >&2
+  exit 1
+fi
+
 PG_DUMP_BIN="${PG_DUMP_BIN:-pg_dump}"
 AGE_BIN="${AGE_BIN:-age}"
 AWS_BIN="${AWS_BIN:-aws}"
@@ -85,6 +90,7 @@ trap cleanup EXIT INT TERM
 
 PGPASS_FILE="${WORKDIR}/pgpass"
 ARCHIVE_FILE="${WORKDIR}/backup.dump.age"
+VERIFY_FILE="${WORKDIR}/verify.dump.age"
 HEAD_JSON="${WORKDIR}/head.json"
 
 # Parse BACKUP_DATABASE_URL securely via Node.js without passing credentials in argv.
@@ -204,7 +210,7 @@ export AWS_EC2_METADATA_DISABLED="true"
   --content-type "application/octet-stream" \
   --metadata "sha256=${LOCAL_SHA256}" >/dev/null
 
-# Verify remote object existence, exact encrypted byte size, and checksum metadata (if present).
+# Verify remote object existence, exact encrypted byte size, and required SHA-256 metadata.
 "${AWS_BIN}" s3api head-object \
   --endpoint-url "${R2_ENDPOINT}" \
   --bucket "${R2_BUCKET}" \
@@ -221,14 +227,59 @@ HEAD_JSON_PATH="${HEAD_JSON}" EXPECTED_SIZE="${LOCAL_SIZE}" EXPECTED_SHA256="${L
   }
   const meta = head.Metadata || {};
   const remoteSha = meta.sha256 || meta["x-amz-meta-sha256"];
-  if (typeof remoteSha === "string" && remoteSha.length > 0 && remoteSha.toLowerCase() !== process.env.EXPECTED_SHA256.toLowerCase()) {
+  if (typeof remoteSha !== "string" || remoteSha.length === 0) {
+    process.stderr.write("ERROR: Remote object SHA-256 metadata is missing.\n");
+    process.exit(1);
+  }
+  if (remoteSha.toLowerCase() !== process.env.EXPECTED_SHA256.toLowerCase()) {
     process.stderr.write("ERROR: Remote object SHA-256 metadata mismatch.\n");
     process.exit(1);
   }
 '
 
-# Send Better Stack heartbeat ONLY after dump, encryption, upload, and verification all succeed.
-"${CURL_BIN}" --silent --show-error --fail --max-time 10 "${BETTERSTACK_BACKUP_HEARTBEAT_URL}" >/dev/null
+# Download the encrypted object back into the private workdir and verify exact ciphertext size and SHA-256.
+# Never decrypts or writes plaintext data.
+"${AWS_BIN}" s3api get-object \
+  --endpoint-url "${R2_ENDPOINT}" \
+  --bucket "${R2_BUCKET}" \
+  --key "${OBJECT_KEY}" \
+  "${VERIFY_FILE}" >/dev/null
+
+if [ ! -s "${VERIFY_FILE}" ]; then
+  echo "ERROR: Downloaded verification artifact is missing or empty." >&2
+  exit 1
+fi
+
+VERIFY_PATH="${VERIFY_FILE}" EXPECTED_SIZE="${LOCAL_SIZE}" EXPECTED_SHA256="${LOCAL_SHA256}" "${NODE_BIN}" -e '
+  const fs = require("fs");
+  const crypto = require("crypto");
+  const buf = fs.readFileSync(process.env.VERIFY_PATH);
+  const expectedSize = Number(process.env.EXPECTED_SIZE);
+  if (buf.length !== expectedSize) {
+    process.stderr.write(`ERROR: Downloaded ciphertext size mismatch (expected=${expectedSize}, actual=${buf.length}).\n`);
+    process.exit(1);
+  }
+  const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+  if (actualSha.toLowerCase() !== process.env.EXPECTED_SHA256.toLowerCase()) {
+    process.stderr.write("ERROR: Downloaded ciphertext SHA-256 mismatch.\n");
+    process.exit(1);
+  }
+'
+
+# Remove downloaded verification copy immediately after integrity confirmation.
+rm -f "${VERIFY_FILE}"
+
+# Send Better Stack heartbeat ONLY after dump, encryption, upload, metadata, and ciphertext verification all succeed.
+# Pass the heartbeat URL via stdin (--config -) so it never appears in curl process arguments.
+"${NODE_BIN}" -e '
+  const url = process.env.BETTERSTACK_BACKUP_HEARTBEAT_URL;
+  if (/[\r\n\0]/.test(url)) {
+    process.stderr.write("ERROR: BETTERSTACK_BACKUP_HEARTBEAT_URL contains invalid control characters.\n");
+    process.exit(1);
+  }
+  const escaped = url.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+  process.stdout.write(`url = "${escaped}"\n`);
+' | "${CURL_BIN}" --silent --show-error --fail --max-time 10 --config - >/dev/null
 
 echo "Backup completed and verified."
 echo "Object key: ${OBJECT_KEY}"

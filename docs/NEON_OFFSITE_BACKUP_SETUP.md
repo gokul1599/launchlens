@@ -37,9 +37,10 @@ flowchart LR
 6. Computes SHA-256 over the encrypted `.dump.age` file and uploads to Cloudflare R2 at:
    `launchlens/production/YYYY/MM/DD/launchlens-db-<UTC_TIMESTAMP>-<RUN_ID>.dump.age`
    (Zero URLs, scan IDs, tokens, or PII in object keys or metadata.)
-7. Runs `aws s3api head-object` to confirm object existence, exact encrypted byte size, and SHA-256 metadata match (when returned by R2).
-8. Sends the Better Stack heartbeat **only after** dump, encryption, upload, and remote verification all succeed.
-9. `trap cleanup EXIT INT TERM` deletes the temporary working directory and unsets credentials on both success and failure.
+7. Runs `aws s3api head-object` to confirm object existence, exact encrypted byte size, and **required** `sha256` metadata match.
+8. Downloads the encrypted object back into the private temp workdir via `aws s3api get-object` (never decrypted), computes its SHA-256 and byte size, confirms exact parity with the local encrypted archive, and deletes the verification copy.
+9. Sends the Better Stack heartbeat via `curl --config -` over **stdin** (so the heartbeat URL never appears in process arguments) **only after** dump, encryption, upload, metadata, and downloaded ciphertext verification all succeed.
+10. `trap cleanup EXIT INT TERM` deletes the temporary working directory and unsets credentials on both success and failure.
 
 ## 3. Threat Model
 
@@ -50,7 +51,9 @@ flowchart LR
 | Compromised backup DB credentials | Dedicated least-privilege read-only role (`SELECT` only — no write/DDL/drop privileges) |
 | Silent missed/failed backup | Better Stack Heartbeat alerts when no verified backup finishes within expected window |
 | Malicious PR code exfiltrating secrets | Workflow has no `pull_request` trigger and checks `github.ref == 'refs/heads/main'` |
-| Partial/corrupted upload | `pipefail` + `head-object` size & SHA-256 check before heartbeat |
+| Partial/corrupted upload | `pipefail` + required `head-object` SHA-256 metadata + full `get-object` encrypted round-trip SHA-256 & byte-size check before heartbeat |
+| Heartbeat URL exposure in `ps`/argv | Passed to `curl` via stdin (`--config -`) with control-character rejection and escaping |
+| Premature scheduled execution | Workflow gated by `vars.BACKUP_ENABLED == 'true'` (skipped until explicitly enabled by owner) |
 
 ## 4. Required Owner Provisioning Steps (One-Time Setup)
 
@@ -121,12 +124,14 @@ In GitHub → `gokul1599/launchlens` → **Settings → Secrets and variables �
 - `R2_ACCOUNT_ID`
 - `R2_BUCKET`
 - `BACKUP_AGE_RECIPIENT` (`age1...`)
+- `BACKUP_ENABLED` — keep **unset** (or not `true`) until all prerequisites above are complete; set to `true` only when ready to activate scheduled and manual runs.
 
 ## 5. Activation & First Controlled Verification
 
-1. Merge the PR containing `.github/workflows/neon-offsite-backup.yml` and `scripts/ops/backup-neon-to-r2.sh` to `main`.
-2. After completing Steps A–E, trigger one manual run from GitHub Actions → **Neon Offsite Backup → Run workflow** (`main` branch).
-3. Verify:
+1. Merge the PR containing `.github/workflows/neon-offsite-backup.yml` and `scripts/ops/backup-neon-to-r2.sh` to `main` (runs remain skipped while `BACKUP_ENABLED` is not `true`).
+2. Complete Steps A–E, then set repository variable `BACKUP_ENABLED=true`.
+3. Trigger one manual run from GitHub Actions → **Neon Offsite Backup → Run workflow** (`main` branch).
+4. Verify:
    - Workflow succeeds with exit code `0` and prints object key, encrypted bytes, and SHA-256.
    - Object appears in R2 under `launchlens/production/YYYY/MM/DD/`.
    - Better Stack Heartbeat turns green.
