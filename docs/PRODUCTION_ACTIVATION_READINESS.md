@@ -16,11 +16,15 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 | `GROQ_API_KEY`, `AI_PROVIDER`, `AI_ENABLED` | `VERIFIED` | Present in Vercel Production (Secret) |
 | `SENTRY_DSN` | `NOT CONFIGURED` | Absent in Vercel Production |
 | `CRON_SECRET` | `VERIFIED` | Present in Vercel Production (Secret; value never accessed) |
-| `apps/web/vercel.json` | `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT` | Daily cron `0 4 * * *` (04:00 UTC / 09:30 IST) → `/api/cron/cleanup` |
+| `apps/web/vercel.json` | `VERIFIED` | Deployed on `dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf` (`aa6ace5a9ab8444ede2c448cbdbbb882a5a67f4d`); daily cron `0 4 * * *` |
+| Cron registration (`vercel crons list`) | `VERIFIED` | Registered on `launchlens-dqkbp2spf-projects-b057.vercel.app`, `undeployed: []`, `modified: []` |
+| Cron enabled | `VERIFIED` | `enabled: true` in Vercel Cron registry |
+| Unauthenticated `GET /api/cron/cleanup` | `VERIFIED` | Returned HTTP `401 Unauthorized` (confirms `CRON_SECRET` is loaded and unauthorized calls rejected) |
 | External `/api/health` uptime monitor | `NOT CONFIGURED` | No monitor configured in-repo |
 | Neon non-destructive restore drill | `NOT TESTED` | Runbook exists; drill not yet executed |
 | Sentry live event delivery | `NOT TESTED` | Code verified via unit tests; no live DSN configured |
-| Retention cleanup live execution | `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT` | No cleanup has been manually executed; activates after merge & deploy |
+| First scheduled execution | `NOT YET VERIFIED` | Next window: `2026-12-25` `04:00 UTC` (`09:30 IST`; up to `04:59 UTC` on Hobby plan) |
+| Retention cleanup live execution | `AWAITING FIRST SCHEDULED EXECUTION` | No manual cleanup executed against production |
 
 ---
 
@@ -42,13 +46,17 @@ Inspected via read-only `vercel env ls production` metadata (values never access
   - Rejects `?secret=` / `?token=` query params with `401`.
   - `verifyCronBearerToken()` (`apps/web/src/lib/cron-auth.ts`) fails closed with `503` when `CRON_SECRET` is missing/blank and uses `crypto.timingSafeEqual` for `401` rejections.
   - `runRetentionCleanup()` (`packages/database/src/repository.ts`) executes bounded batches (`maxScanBatch: 100`, `maxRateLimitBatch: 500`, `rateLimitRetentionHours: 24`), returns aggregate counts only, and is idempotent.
-- **Schedule status:** `IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT`
+- **Production deployment:** `VERIFIED` — `dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf` (`https://launchlens-dqkbp2spf-projects-b057.vercel.app`, `target: production`, `status: Ready`, commit `aa6ace5a9ab8444ede2c448cbdbbb882a5a67f4d`).
+- **Cron registration:** `VERIFIED` — `vercel crons list --json --project launchlens-web` reports `/api/cron/cleanup` (`0 4 * * *`, `undeployed: []`, `modified: []`).
+- **Cron enabled:** `VERIFIED` (`enabled: true`).
+- **Unauthenticated probe:** `VERIFIED` — `GET https://launchlens-web.vercel.app/api/cron/cleanup` returned HTTP `401 Unauthorized` (proves `CRON_SECRET` is loaded, not `503`).
+- **First scheduled execution:** `NOT YET VERIFIED` (`AWAITING FIRST SCHEDULED EXECUTION`).
   - **Config file:** `apps/web/vercel.json` (matches verified Vercel Root Directory `apps/web`).
   - **Endpoint:** `GET /api/cron/cleanup` (Production deployments only; sends `Authorization: Bearer <CRON_SECRET>`).
-  - **Schedule:** `0 4 * * *` — once daily at **04:00 UTC / 09:30 IST**.
+  - **Schedule:** `0 4 * * *` — once daily at **04:00 UTC / 09:30 IST** (if on Hobby plan, Vercel may execute anytime during the `04:00–04:59 UTC` hour).
   - **CRON_SECRET:** `VERIFIED` present in Vercel Production (value never accessed).
   - **No manual execution:** Retention cleanup has **not** been manually executed against production.
-  - **How to verify first scheduled run:** After merge & Production deploy, inspect Vercel Function logs (or Dashboard → Cron Jobs) for the first `04:00 UTC` (`09:30 IST`) invocation returning HTTP `200` with aggregate counts (`expiredScansDeleted`, `rateLimitsDeleted`, `durationMs`, `hasMoreScans`, `hasMoreRateLimits`).
+  - **How to verify first scheduled run:** Inspect Vercel Function logs (or Dashboard → Observability → Schedules → Cron Jobs) after `2026-12-25 04:59 UTC` for an invocation returning HTTP `200` with aggregate counts (`expiredScansDeleted`, `rateLimitsDeleted`, `durationMs`, `hasMoreScans`, `hasMoreRateLimits`).
   - **Failure investigation:** `503` indicates `CRON_SECRET` missing/blank; `401` indicates Bearer mismatch or query-param secret attempt; `500` indicates DB/runtime error (check Vercel logs).
   - **Rollback:** Remove the `crons` entry from `apps/web/vercel.json` (or delete `apps/web/vercel.json`) and redeploy Production to pause the schedule immediately.
 
@@ -131,8 +139,8 @@ Inspected via read-only `vercel env ls production` metadata (values never access
 
 - [ ] `SENTRY_DSN` added in Vercel Production and one scrubbed test event verified.
 - [x] `CRON_SECRET` added in Vercel Production (presence verified via read-only metadata).
-- [ ] `apps/web/vercel.json` merged & deployed to Production (`IMPLEMENTED — PENDING PRODUCTION DEPLOYMENT`).
-- [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200`; unauthenticated call returned HTTP `401`.
+- [x] `apps/web/vercel.json` merged & deployed to Production (`dpl_9GKhLZGTzV7RaaXGSTnZfhMfqPvf`, `enabled: true`).
+- [ ] First scheduled `GET /api/cron/cleanup` returned HTTP `200` (`AWAITING FIRST SCHEDULED EXECUTION`; unauthenticated call verified `401`).
 - [ ] External uptime monitor active on `/api/health` (60s interval, 2-fail alert).
 - [ ] Non-destructive Neon restore drill completed and measured RTO recorded.
 - [ ] Temporary Neon drill branch deleted.
