@@ -86,6 +86,12 @@ echo "pg_dump args=$* sslmode=\${PGSSLMODE:-} has_pgpass=\${PGPASSFILE:+yes}" >>
 if [ -n "\${PGPASSFILE:-}" ] && [ -f "\${PGPASSFILE}" ]; then
   perms="$(stat -c '%a' "\${PGPASSFILE}" 2>/dev/null || echo unknown)"
   echo "pgpass_perms=\${perms}" >> "${logFile.replace(/\\/g, "/")}"
+  if grep -qF '\\:' "\${PGPASSFILE}"; then
+    echo "pgpass_has_escaped_colon=yes" >> "${logFile.replace(/\\/g, "/")}"
+  fi
+  if grep -qF '\\\\' "\${PGPASSFILE}"; then
+    echo "pgpass_has_escaped_backslash=yes" >> "${logFile.replace(/\\/g, "/")}"
+  fi
 fi
 if [ "${options.pgDumpExit ?? 0}" -ne 0 ]; then
   echo "simulated pg_dump error" >&2
@@ -407,6 +413,78 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
     assert.match(result.stderr, /newline/i);
     assert.ok(!callsLog.includes("curl "));
     assert.deepEqual(remainingTmpEntries, []);
+  });
+
+  it("rejects CR/LF/NUL control characters in decoded DB URL fields before writing .pgpass", () => {
+    const cases: Array<{ label: string; url: string; secretFragment: string }> = [
+      {
+        label: "password with %0A",
+        url: "postgresql://launchlens_backup:pw_lf%0Ainjected@ep-fake.neon.tech:5432/neondb?sslmode=require",
+        secretFragment: "pw_lf",
+      },
+      {
+        label: "password with %0D",
+        url: "postgresql://launchlens_backup:pw_cr%0Dinjected@ep-fake.neon.tech:5432/neondb?sslmode=require",
+        secretFragment: "pw_cr",
+      },
+      {
+        label: "username with %0A",
+        url: "postgresql://user_lf%0Ainjected:valid_pw@ep-fake.neon.tech:5432/neondb?sslmode=require",
+        secretFragment: "user_lf",
+      },
+      {
+        label: "database with %0A",
+        url: "postgresql://launchlens_backup:valid_pw@ep-fake.neon.tech:5432/db_lf%0Ainjected?sslmode=require",
+        secretFragment: "db_lf",
+      },
+      {
+        label: "password with %00",
+        url: "postgresql://launchlens_backup:pw_nul%00tail@ep-fake.neon.tech:5432/neondb?sslmode=require",
+        secretFragment: "pw_nul",
+      },
+    ];
+
+    for (const tc of cases) {
+      const { result, callsLog, remainingTmpEntries } = runMockedBackup({
+        envOverrides: { BACKUP_DATABASE_URL: tc.url },
+      });
+      assert.notEqual(result.status, 0, `Expected failure for ${tc.label}`);
+      assert.match(result.stderr, /disallowed control characters/i);
+      assert.ok(!result.stderr.includes(tc.secretFragment), `Credential leaked for ${tc.label}`);
+      assert.ok(!result.stdout.includes(tc.secretFragment), `Credential leaked to stdout for ${tc.label}`);
+      assert.ok(!callsLog.includes("pg_dump "), `pg_dump must not run for ${tc.label}`);
+      assert.ok(!callsLog.includes("aws put-object"), `upload must not run for ${tc.label}`);
+      assert.ok(!callsLog.includes("heartbeat_called=yes"), `heartbeat must not run for ${tc.label}`);
+      assert.deepEqual(remainingTmpEntries, [], `temp dir not cleaned for ${tc.label}`);
+    }
+  });
+
+  it("escapes valid colons and backslashes in .pgpass without leaking credentials", () => {
+    const colon = runMockedBackup({
+      envOverrides: {
+        BACKUP_DATABASE_URL:
+          "postgresql://launchlens_backup:part1%3Apart2@ep-fake.neon.tech:5432/neondb?sslmode=require",
+      },
+    });
+    assert.equal(colon.result.status, 0, colon.result.stderr);
+    assert.match(colon.callsLog, /pgpass_perms=600/);
+    assert.match(colon.callsLog, /pgpass_has_escaped_colon=yes/);
+    assert.ok(!colon.result.stdout.includes("part1"));
+    assert.ok(!colon.result.stderr.includes("part1"));
+    assert.deepEqual(colon.remainingTmpEntries, []);
+
+    const backslash = runMockedBackup({
+      envOverrides: {
+        BACKUP_DATABASE_URL:
+          "postgresql://launchlens_backup:partA%5CpartB@ep-fake.neon.tech:5432/neondb?sslmode=require",
+      },
+    });
+    assert.equal(backslash.result.status, 0, backslash.result.stderr);
+    assert.match(backslash.callsLog, /pgpass_perms=600/);
+    assert.match(backslash.callsLog, /pgpass_has_escaped_backslash=yes/);
+    assert.ok(!backslash.result.stdout.includes("partA"));
+    assert.ok(!backslash.result.stderr.includes("partA"));
+    assert.deepEqual(backslash.remainingTmpEntries, []);
   });
 });
 
