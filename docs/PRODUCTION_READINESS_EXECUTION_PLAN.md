@@ -41,12 +41,18 @@
 - `deleteExpiredScans()` exists in `packages/database/src/repository.ts:526` (deletes `scan_jobs` where `expiresAt < new Date()`).
 - **No `vercel.json` or `apps/web/vercel.json` exists** — no automated cron job invokes `deleteExpiredScans()` in-repo.
 - `scan_rate_limits` rows (`identifierHash`, `windowStart`, `requestCount`) are **not** deleted by `deleteExpiredScans()` and grow indefinitely.
-- Production database runs on a dedicated Neon branch (`production-vercel`), separate from development.
-- Neon point-in-time restore (PITR) is documented/assumed from provider defaults; **no restore drill has been executed or recorded in-repo**.
+- Production database runs on a dedicated Neon branch (`production-vercel` / `br-young-flower-bilk34a0`, `protected: false`), separate from development.
+- **Wave 1C.1 / 1C.2 verified state (`2026-12-24`):**
+  - Isolated DB restore drill: **`ISOLATED_DB_DRILL_VERIFIED`** (`RESTORE_DRILL_SUCCESS` on temporary branch `restore-drill-20261224` / `br-dawn-breeze-bi5c9x4s`, requested `parent_timestamp: 2026-12-24T16:00:00Z`, returned `parent_lsn: 0/240D3D8` / `parent_timestamp: 2026-12-24T11:46:19Z`, `~55s` isolated validation duration, cleaned up). Exact row-count parity: `COMPARISON_NOT_AVAILABLE`.
+  - Neon plan & retention: Free plan, `history_retention_seconds: 21600` (**6 hours**), `0` manual snapshots, no snapshot schedule, no external offsite backup.
+  - Database roles: only `neondb_owner` exists (no dedicated least-privilege read-only role).
 
-### Realistic Recovery Objectives (Early Stage)
-- **RPO:** `<= 24 hours` (Neon daily/continuous PITR window per plan).
-- **RTO:** `<= 30 minutes` (create branch from snapshot + repoint `DATABASE_URL` + redeploy/restart).
+### Recovery Objectives & Current Status
+- **RPO (`<= 24 hours` target):** **`FAIL`** — 6-hour Neon Free PITR retention does not satisfy the 24-hour target without snapshots or offsite backups.
+- **RTO (`<= 30 minutes` target):** **`NOT_TESTED`** — Wave 1C.1 validated isolated DB branch recovery (`~55s`), not end-to-end application switchover.
+- **Proposed hardening options (proposals only — no decision made):**
+  1. *Lowest-cost option:* Neon Free plan + automated daily encrypted offsite `pg_dump` to private object storage.
+  2. *Stronger reliability option:* Neon Launch plan (up to 7-day PITR, up to 100 snapshots, protected branches), optionally paired with periodic offsite `pg_dump`.
 
 ### Non-Destructive Restore Drill Design (Zero Production Impact)
 1. In Neon Console, create a temporary branch from `production-vercel` as of `T - 1 hour`.
@@ -112,7 +118,8 @@ POST /api/scans
 | Issue | Severity | Current Protection | Required Fix | Risk | Effort |
 | --- | --- | --- | --- | --- | --- |
 | No centralized error monitoring / uptime alerts | **P1** | `console.error` + `/api/health` endpoint | Add Sentry + external `/api/health` uptime monitor (2-fail alert) | Silent outages / stuck jobs | `0.5–1 day` |
-| Unverified Neon backup restore | **P1** | Neon managed PITR (assumed) | Run & document non-destructive branch restore drill | Slow/untested incident recovery | `0.5 day` |
+| Isolated Neon DB backup restore drill | **Closed (Isolated DB Only)** | `ISOLATED_DB_DRILL_VERIFIED` (Wave 1C.1) | Re-run with exact-LSN baseline & read-only role on future drills | Exact row-count parity `COMPARISON_NOT_AVAILABLE` | `0.5 day` |
+| **Database Recovery Hardening (RPO / Protection / App RTO)** | **P1 — OPEN** | 6h Free PITR, `0` snapshots, `protected: false`, `neondb_owner` only | Close 6h-vs-24h RPO gap (Launch PITR and/or offsite `pg_dump`), enable branch protection, provision read-only role, run end-to-end app RTO test (`NOT_TESTED`) | Unrecoverable loss >6h; accidental branch deletion/reset; untested app failover | `1–2 days` |
 | Shared runner IP rate-limit collisions (`20/hr`) | **P1** | Fixed 1-hr UTC IP bucket | Design & add optional hashed CI API keys (`api_keys`) with per-key quota | `429` failures across unrelated GitHub repos | `2–3 days` |
 | Sandbox IPv6 CIDR firewall unsupported | **P1** | App-level `ssrf.ts` + Playwright interception | Track Vercel Sandbox IPv6 support; evaluate egress proxy / worker hardening | Residual IPv6 DNS-rebinding / `3xx` redirect risk | `1–3 days` (proxy) |
 | No automated `deleteExpiredScans()` schedule | **P2** | Read-time expiry checks + manual helper | Add scheduled cron endpoint (authenticated by `CRON_SECRET`) + purge old `scan_rate_limits` | Unbounded DB growth | `0.5 day` |
@@ -162,7 +169,11 @@ POST /api/scans
 ## 10. Acceptance Criteria & Production Verification Checklist
 - [ ] External uptime monitor actively alerts on simulated `/api/health` failure.
 - [ ] Sentry receives a controlled test error without leaking secrets or capability tokens.
-- [ ] Non-destructive Neon restore drill completed and timed RTO recorded.
+- [x] Non-destructive isolated Neon DB restore drill completed (`ISOLATED_DB_DRILL_VERIFIED`, `~55s` branch validation; exact row-count parity `COMPARISON_NOT_AVAILABLE`).
+- [ ] **P1 Recovery Hardening — RPO coverage (`OPEN`):** Close 6h PITR vs 24h target gap via approved architecture (proposal only — not implemented).
+- [ ] **P1 Recovery Hardening — Offsite backup (`OPEN`):** Configure automated snapshots and/or encrypted offsite `pg_dump`.
+- [ ] **P1 Recovery Hardening — Branch protection (`OPEN`):** Enable `protected` on `production-vercel` (currently `false`; requires paid Neon plan) and provision dedicated read-only role.
+- [ ] **P1 Recovery Hardening — End-to-end application RTO (`NOT_TESTED`):** Validate full isolated application recovery switchover (`<= 30m` target).
 - [ ] Automated daily retention cleanup deletes expired `scan_jobs` and old `scan_rate_limits`.
 - [ ] Vercel Sandbox IPv6 CIDR status re-checked and documented.
 - [ ] Vercel spend alert configured.
