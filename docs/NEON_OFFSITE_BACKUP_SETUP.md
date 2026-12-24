@@ -10,10 +10,13 @@
 | Pinned `age v1.4.0` post-quantum round-trip (Linux CI) | `VERIFIED` (PR #29) |
 | Private Tigris bucket (`projectlaunchlens`) | `CONFIGURED` |
 | Tigris 30-day lifecycle rule (`launchlens/production/`) | `CONFIGURED` (`689047f2-d130-4059-8639-b2a1add2f501`) |
-| Dedicated read-only Postgres role (`launchlens_backup`) | `NOT CONFIGURED` |
-| Offline `age` PQ keypair & `BACKUP_AGE_RECIPIENT` | `NOT CONFIGURED` |
-| Better Stack Heartbeat monitor | `NOT CONFIGURED` |
-| GitHub Actions secrets & variables | `NOT CONFIGURED` |
+| Dedicated read-only Postgres role (`launchlens_backup`) | `CONFIGURED` (owner-provisioned; not re-verified in Wave 1C.8A) |
+| Local `age v1.4.0` PQ keypair (`launchlens-backup.key`) | `CONFIGURED` (owner-provisioned offline) |
+| Better Stack Heartbeat (`LaunchLens Production Encrypted Backup`) | `CONFIGURED` (`12h` interval, `2h` grace, ID `580446`, `Pending`) |
+| GitHub secret `BETTERSTACK_BACKUP_HEARTBEAT_URL` | `CONFIGURED` (presence verified via `gh secret list`) |
+| Remaining GitHub secrets (`BACKUP_DATABASE_URL`, `TIGRIS_ACCESS_KEY_ID`, `TIGRIS_SECRET_ACCESS_KEY`) | `MISSING` (checked via `gh secret list`, Wave 1C.8A) |
+| Remaining GitHub variables (`TIGRIS_BUCKET`, `BACKUP_AGE_RECIPIENT`) | `MISSING` (checked via `gh variable list`, Wave 1C.8A) |
+| Recurring activation gate (`BACKUP_ENABLED`) | `UNSET` (recurring backups safely disabled) |
 | First live encrypted backup execution | `NOT EXECUTED` |
 | Isolated restore verification from Tigris archive | `NOT TESTED` |
 | 24-hour RPO compliance | `FAIL` (until live backups + restore test succeed) |
@@ -46,7 +49,9 @@ flowchart LR
 
 ## 3. Data Flow & Security Controls
 
-1. Triggered twice daily (`17 2,14 * * *` UTC / `07:47` & `19:47` IST) or via `workflow_dispatch`, **strictly on `refs/heads/main` and only when `vars.BACKUP_ENABLED == 'true'`** (never on PRs).
+1. Triggered twice daily (`17 2,14 * * *` UTC / `07:47` & `19:47` IST) or via `workflow_dispatch`, **strictly on `refs/heads/main` and never on PRs**, with two separate authorization paths:
+   - **Recurring scheduled execution:** requires `github.event_name == 'schedule'` and `vars.BACKUP_ENABLED == 'true'`.
+   - **One-time manual execution:** requires `github.event_name == 'workflow_dispatch'`, `inputs.confirm_one_off_backup == true` (default `false`), `vars.BACKUP_ENABLED != 'true'`, and `github.actor == github.repository_owner`. This does **not** enable recurring scheduled backups.
 2. Validates all 6 required GitHub Actions secrets/variables before invoking `pg_dump` (fails closed with zero fallback to R2 or default AWS endpoints).
 3. Parses `BACKUP_DATABASE_URL` via Node.js (rejects CR/LF/NUL/control chars, enforces TLS `sslmode=require` or stricter, validates port `1–65535`), and writes `.pgpass` (`0600`) inside a private `mktemp -d` directory (`0700`).
 4. Streams `pg_dump --format=custom --no-owner --no-privileges` directly into `age --recipient "$BACKUP_AGE_RECIPIENT"` (`^age1pq1[0-9a-z]+$`). **No plaintext dump is written to disk.**
@@ -133,10 +138,16 @@ In GitHub → `gokul1599/launchlens` → **Settings → Secrets and variables �
 
 ## 5. Activation & First Controlled Verification
 
-1. Merge this PR to `main` (runs remain skipped while `BACKUP_ENABLED` is not `true`).
-2. Complete Steps A–E, then set `BACKUP_ENABLED=true`.
-3. Run one manual `workflow_dispatch` on `main`.
-4. Confirm workflow exits `0`, prints object key/bytes/SHA-256, object exists in Tigris, and Better Stack heartbeat turns green.
+### One-Time Manual Test (Without Enabling Recurring Backups)
+
+1. Merge the PR adding `confirm_one_off_backup` to `main`.
+2. Ensure all required GitHub Actions secrets and variables are configured (`BACKUP_DATABASE_URL`, `TIGRIS_ACCESS_KEY_ID`, `TIGRIS_SECRET_ACCESS_KEY`, `BETTERSTACK_BACKUP_HEARTBEAT_URL`, `TIGRIS_BUCKET=projectlaunchlens`, `BACKUP_AGE_RECIPIENT=age1pq1...`), while keeping `BACKUP_ENABLED` **unset**.
+3. As the repository owner, open GitHub Actions → **Neon Offsite Backup → Run workflow** on `main` and explicitly set **`confirm_one_off_backup` = `true`**.
+4. Confirm workflow exits `0`, prints object key/bytes/SHA-256, object exists in Tigris, and Better Stack heartbeat turns green. Recurring scheduled backups remain **disabled**.
+
+### Enabling Recurring Scheduled Backups (Separate Decision)
+
+Set repository variable `BACKUP_ENABLED=true` **only after** the first controlled backup, Tigris object verification, offline decryption check, and isolated PostgreSQL restore drill have all passed.
 
 ## 6. Inspecting Backup Objects Safely
 
