@@ -138,6 +138,19 @@ AI explanations are **disabled by default** in self-hosted deployments (`AI_ENAB
 - **Privacy:** Anonymous reports require a random access token (SHA-256 hashed in `scan_access`), expire after 7 days by default, and can be permanently deleted from the UI or API.
 - **Limitations:** Automated accessibility and mobile checks are heuristics and complement—rather than replace—manual assistive-technology and responsive design testing.
 
+## Versioning & Release Streams
+
+LaunchLens maintains **independent version streams** across its components — they are not expected to carry the same number:
+
+| Component | Authoritative Source | Current Version | Notes |
+| --- | --- | --- | --- |
+| Hosted GitHub Action | Git tags & GitHub Releases (`v1.x.x`, rolling `v1`) | `v1.1.2` | Published independently; `v1` currently tracks `v1.1.2` |
+| Scoring Engine | `packages/shared/src/scoring.ts` (`SCORING_VERSION`) | `2.2.0` | Recorded on scan reports as `scoringVersion` |
+| Scanner / `/api/health` | `packages/shared/src/types.ts` (`SCANNER_VERSION`) | `0.1.0` | Returned as `version` by `GET /api/health` for backward compatibility |
+| Monorepo root, web app, worker & packages | Workspace `package.json` files | `0.1.0` | Internal workspace metadata (`@launchlens/cli` is the only non-private package) |
+
+> **Why `/api/health` returns `0.1.0`:** `apps/web/src/app/api/health/route.ts` intentionally returns `SCANNER_VERSION` (`0.1.0`), not the Hosted GitHub Action release tag (`v1.1.2`). The `version` field is kept as-is for API backward compatibility.
+
 ## Contributing & License
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICENSE) (Apache-2.0).

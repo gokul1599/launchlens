@@ -8,6 +8,8 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
 > **Release:** `v1.1.2` ([GitHub Release](https://github.com/gokul1599/launchlens/releases/tag/v1.1.2)) and the rolling major tag `v1` are published and both currently resolve to commit `41908f7b41810af723ec20da2c7eca75b029dfa6`. Use `uses: gokul1599/launchlens@v1` to follow the maintained rolling `v1` major-version tag, use `uses: gokul1599/launchlens@v1.1.2` for version-tag pinning (GitHub's release API currently reports `immutable: false` for `v1.1.2`), or pin to the full 40-character commit SHA (`@41908f7b41810af723ec20da2c7eca75b029dfa6`) for an immutable commit reference. External-consumer validation passed on [run `51755312053`](https://github.com/gokul1599/launchlens/actions/runs/51755312053) (`https://example.com/`, `94/100`, scoring version `2.2.0`, JSON/HTML/PDF reports, quality gate passed, artifact directory `external-reports`). A public GitHub Marketplace listing URL has **not** yet been independently verified.
+>
+> **Versioning note:** Hosted GitHub Action release tags (`v1.1.2` / rolling `v1`) are versioned independently from the monorepo `package.json` metadata (`0.1.0`), the scanner / `/api/health` contract (`SCANNER_VERSION = "0.1.0"`), and the scoring engine (`SCORING_VERSION = "2.2.0"`). See the **Versioning & Release Streams** table in [README.md](../README.md).
 
 ## Minimal Workflow (`@v1`)
 
