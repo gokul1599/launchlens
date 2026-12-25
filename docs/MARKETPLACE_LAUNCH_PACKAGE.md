@@ -1,6 +1,6 @@
-# LaunchLens — GitHub Marketplace Launch Package (Draft)
+# LaunchLens — GitHub Marketplace Launch Package (`v1.1.2`)
 
-> **Status:** Draft preparation only. LaunchLens is **not yet published** on GitHub Marketplace. Do not claim Marketplace availability until a reviewed release with valid `action.yml` branding (`color: "blue"`, `icon: "check-circle"`) is published.
+> **Status:** Reconciled with published release **`v1.1.2`** (`41908f7b41810af723ec20da2c7eca75b029dfa6`, rolling tag `v1` updated to `v1.1.2`, external-consumer run [`51755312053`](https://github.com/gokul1599/launchlens/actions/runs/51755312053) passed with JSON/HTML/PDF exports). **Marketplace visibility note:** An official public GitHub Marketplace listing URL could **not** be independently verified via search or GitHub's release API; do not claim Marketplace approval or public listing availability until confirmed directly.
 
 ## 1. Action Metadata & Listing Name
 
@@ -48,7 +48,7 @@ In one lightweight `node24` Action step, LaunchLens runs six automated audit cat
 ```yaml
 - name: Run LaunchLens Hosted Audit
   id: launchlens
-  uses: gokul1599/launchlens@v1 # rolling major-version tag; use @v1.1.0 for version-tag pinning or full commit SHA for an immutable reference
+  uses: gokul1599/launchlens@v1 # rolling major-version tag (tracks v1.1.2); use @v1.1.2 for version-tag pinning or @41908f7b41810af723ec20da2c7eca75b029dfa6 for an immutable commit reference
   with:
     target-url: "https://example.com/"
     max-pages: "3"
@@ -117,10 +117,14 @@ steps:
 
 ## 12. Release / Version Information
 
-- **Latest published release:** `v1.1.0` (`25bd11a757a39e9ff71fae3ba8314c43f6d9536e`)
-- **Rolling major tag:** `v1` (currently tracks `v1.1.0`)
-- **Previous stable release:** `v1.0.0` (`d8601baa4a62c81f23e7d153aacffc7f279838c5`)
-- *Note:* By release policy, existing version tags (`v1.0.0`, `v1.1.0`) must **not** be rewritten for the `action.yml` branding fix (GitHub's release API currently reports `immutable: false` for `v1.1.0`; use full 40-character commit SHA pinning when an immutable reference is required) — ship it in the next reviewed release (e.g., `v1.1.1`).
+- **Latest published release:** `v1.1.2` ([GitHub Release](https://github.com/gokul1599/launchlens/releases/tag/v1.1.2), commit `41908f7b41810af723ec20da2c7eca75b029dfa6`) — verified by external-consumer run [`51755312053`](https://github.com/gokul1599/launchlens/actions/runs/51755312053) (`https://example.com/`, `94/100`, scoring version `2.2.0`, JSON/HTML/PDF reports, quality gate passed).
+- **Rolling major tag:** `v1` (currently tracks `v1.1.2` / `41908f7b41810af723ec20da2c7eca75b029dfa6`)
+- **Previous releases (historical):**
+  - `v1.1.1` (`fb64cada0e35331bca4a309f4d31e51888ba3658`) — Marketplace branding & release preflight release
+  - `v1.1.0` (`25bd11a757a39e9ff71fae3ba8314c43f6d9536e`) — PR Intelligence release
+  - `v1.0.0` (`d8601baa4a62c81f23e7d153aacffc7f279838c5`) — Initial hosted Action release
+- **Marketplace listing URL:** Not yet independently verified (do not guess or invent a URL).
+- *Note:* By release policy, existing version tags (`v1.0.0`, `v1.1.0`, `v1.1.1`, `v1.1.2`) are not rewritten. GitHub's release API currently reports `immutable: false` for `v1.1.2`; use full 40-character commit SHA pinning when an immutable reference is required.
 
 ## 13. Release & Marketplace Publication Checklist
 
@@ -129,20 +133,18 @@ steps:
 - [x] Prebuilt single-file bundle committed at `packages/github-action/dist/index.mjs`.
 - [x] `branding.color` changed from `teal` to `blue`; `icon: "check-circle"` verified supported.
 - [x] `author` metadata added to `action.yml`.
-- [x] `README.md`, `docs/github-action.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0), and `SECURITY.md` reconciled with `action.yml`.
-- [x] Current published release `v1.1.0` (`25bd11a757a39e9ff71fae3ba8314c43f6d9536e`) and rolling major tag `v1` verified intact.
-- [x] Validation-only `.github/workflows/release.yml` preflight workflow hardened (`permissions: contents: read`, explicit `tag` + `ref` inputs, semver & unused-tag check, bundle parity check, full lint/typecheck/build/test).
+- [x] `README.md`, `docs/github-action.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0), and `SECURITY.md` reconciled with `action.yml` and `v1.1.2`.
+- [x] Validation-only `.github/workflows/release.yml` preflight workflow hardened and passed for `v1.1.2` (`41908f7b41810af723ec20da2c7eca75b029dfa6`).
+- [x] Release `v1.1.2` published and rolling major tag `v1` updated to `v1.1.2`.
+- [x] External-consumer validation passed on run [`51755312053`](https://github.com/gokul1599/launchlens/actions/runs/51755312053) (`@v1`, `94/100`, JSON/HTML/PDF reports, quality gate passed).
 
-### Pending (Required Before Publishing)
-- [ ] Run `.github/workflows/release.yml` (`Release Preflight`) on the exact target commit SHA for proposed patch tag `v1.1.1` and confirm green summary.
-- [ ] Create annotated tag `v1.1.1` on the validated commit and publish GitHub Release `v1.1.1` (do **not** overwrite `v1.0.0` or `v1.1.0`).
-- [ ] Update rolling major tag `v1` to `v1.1.1` only after verifying `gokul1599/launchlens@v1.1.1`.
-- [ ] Confirm publisher account has **two-factor authentication (2FA)** enabled.
-- [ ] Review and accept the **GitHub Marketplace Developer Agreement** in the GitHub UI.
-- [ ] Select **Primary category:** `Code quality` and **Secondary category:** `Continuous integration` (or `Testing`).
-- [ ] Human action: click **Publish this Action to the GitHub Marketplace** on the `v1.1.1` release.
+### Pending / Unverified
+- [ ] Independently confirm public GitHub Marketplace listing URL and visibility (not yet verified via API/search).
+- [ ] Confirm publisher account has **two-factor authentication (2FA)** enabled and **GitHub Marketplace Developer Agreement** accepted in the GitHub UI.
+- [ ] Confirm selected Marketplace categories (**Primary:** `Code quality`, **Secondary:** `Continuous integration` or `Testing`).
+- [ ] Human action (if not yet published): click **Publish this Action to the GitHub Marketplace** on the `v1.1.2` release.
 
 ### Post-Publication Verification
-- [ ] Confirm the Marketplace listing renders correct name, description, `blue` `check-circle` icon, author, and categories.
-- [ ] Run a minimal consumer workflow referencing `uses: gokul1599/launchlens@v1.1.1` and verify outputs and uploaded reports.
-- [ ] Confirm README and `docs/github-action.md` links resolve properly from the Marketplace page.
+- [ ] Confirm the public Marketplace listing renders correct name, description, `blue` `check-circle` icon, author, and categories.
+- [ ] Confirm a minimal consumer workflow referencing `uses: gokul1599/launchlens@v1.1.2` passes outputs and uploads reports.
+- [ ] Confirm `README.md` and `docs/github-action.md` links resolve properly from the Marketplace page.

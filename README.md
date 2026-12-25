@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@v1 # rolling major-version tag; use @v1.1.0 for version-tag pinning or full commit SHA for an immutable reference
+        uses: gokul1599/launchlens@v1 # rolling major-version tag (tracks v1.1.2); use @v1.1.2 for version-tag pinning or @41908f7b41810af723ec20da2c7eca75b029dfa6 for an immutable commit reference
         with:
           target-url: "https://example.com/"
           max-pages: "3"
