@@ -8,10 +8,12 @@ import {
   createAbortError,
   isCancellationError,
   isTimeoutError,
+  mapNavigationFailureToWorkerError,
   redactSensitiveText,
+  type PageFailureClassification,
   type ScanReport,
 } from "@launchlens/shared";
-import { runWebsiteScan } from "@launchlens/scanner";
+import { ScanNavigationError, runWebsiteScan } from "@launchlens/scanner";
 
 const INPUT_PATH = "/tmp/launchlens-scan-input.json";
 const MAX_INPUT_BYTES = 32 * 1024;
@@ -96,6 +98,20 @@ async function main(): Promise<void> {
 const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 500;
 
 export function mapScanError(error: unknown): { code: string; message: string } {
+  if (error instanceof ScanNavigationError) {
+    return mapNavigationFailureToWorkerError(error.classification, error.statusCode);
+  }
+  if (
+    error instanceof Error &&
+    error.name === "ScanNavigationError" &&
+    "classification" in error &&
+    typeof (error as { classification?: unknown }).classification === "string"
+  ) {
+    const cls = (error as { classification: PageFailureClassification }).classification;
+    const rawStatus = (error as { statusCode?: unknown }).statusCode;
+    const status = typeof rawStatus === "number" ? rawStatus : null;
+    return mapNavigationFailureToWorkerError(cls, status);
+  }
   if (error instanceof SsrfValidationError) {
     return {
       code: error.code,

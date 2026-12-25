@@ -4,6 +4,7 @@ import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { ScanJobStatus, ScanReport } from "@launchlens/shared";
+import { getCustomerScanError } from "@/lib/scan-failure-display";
 import {
   AlertCircle,
   ArrowLeft,
@@ -311,29 +312,66 @@ export default function ScanResultPage({
             </p>
           </div>
         ) : job.status === "failed" || job.status === "cancelled" || job.status === "expired" ? (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-6">
-            <h1 className="text-lg font-bold capitalize text-amber-950">Scan {job.status}</h1>
-            <p className="mt-1 text-sm text-amber-900">
-              {job.errorMessage ?? job.progressMessage}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={handleRetry}
-                disabled={isRetrying}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+          (() => {
+            const presentation =
+              job.status === "failed"
+                ? getCustomerScanError(job.errorCode, job.errorMessage)
+                : job.status === "cancelled"
+                  ? {
+                      title: "Scan cancelled",
+                      statusLabel: null,
+                      summary: job.progressMessage || "This scan was cancelled before completion.",
+                      detail: "No website quality score was generated.",
+                      recommendedAction: "Start a new scan whenever you are ready.",
+                    }
+                  : {
+                      title: "Scan expired",
+                      statusLabel: null,
+                      summary: job.progressMessage || "Scan job expired before completion.",
+                      detail: "No website quality score was generated.",
+                      recommendedAction: "Retry the scan to generate a fresh report.",
+                    };
+
+            return (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-200 bg-amber-50 p-6 sm:p-7"
               >
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                {isRetrying ? "Retrying…" : "Retry Scan"}
-              </button>
-              <Link
-                href="/"
-                className="inline-flex rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
-              >
-                Try another URL
-              </Link>
-            </div>
-          </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <AlertCircle className="h-5 w-5 shrink-0 text-amber-800" aria-hidden="true" />
+                  <h1 className="text-lg font-bold text-amber-950">{presentation.title}</h1>
+                  {presentation.statusLabel && (
+                    <span className="inline-flex items-center rounded-md border border-amber-300 bg-white/80 px-2 py-0.5 font-mono text-xs font-semibold text-amber-900">
+                      {presentation.statusLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-3 text-sm font-medium text-amber-950">{presentation.summary}</p>
+                <p className="mt-1 text-sm text-amber-900">{presentation.detail}</p>
+                <div className="mt-4 rounded-lg border border-amber-200/80 bg-white/70 px-4 py-3 text-xs text-amber-950">
+                  <span className="font-semibold">Recommended action: </span>
+                  {presentation.recommendedAction}
+                </div>
+                <div className="mt-5 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={handleRetry}
+                    disabled={isRetrying}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    {isRetrying ? "Retrying…" : "Retry Scan"}
+                  </button>
+                  <Link
+                    href="/"
+                    className="inline-flex items-center rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+                  >
+                    Try Another URL
+                  </Link>
+                </div>
+              </div>
+            );
+          })()
         ) : report ? (
           <ReportDashboard
             report={report}
