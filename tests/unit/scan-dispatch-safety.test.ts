@@ -256,6 +256,84 @@ describe("handleCreateScanPost safety contract", () => {
     assert.equal(failureEvent.metadata.jobStatus, "unchanged");
     assert.equal(failureEvent.metadata.reason, "job_already_claimed_or_terminal");
   });
+
+  it("handles synchronous scheduleAfter() failure by failing unclaimed job, returning 503 without token/reportUrl, and reporting once", async () => {
+    const h = makeDeps({
+      scheduleAfter: () => {
+        throw new Error("after() unavailable in context");
+      },
+    });
+    const res = await handleCreateScanPost(
+      makeRequest({ url: "https://example.com" }),
+      h.deps,
+    );
+
+    assert.equal(res.status, 503);
+    const body = (await res.json()) as { error: string; code: string };
+    assert.equal(body.code, "SCAN_DISPATCH_FAILED");
+    const bodyText = JSON.stringify(body);
+    assert.doesNotMatch(bodyText, /cap_tok_secret_value|reportUrl|\/scans\/|example\.com/i);
+
+    assert.equal(h.failedJobCalls.length, 1);
+    assert.equal(h.failedJobCalls[0]?.code, "SCAN_DISPATCH_FAILED");
+    assert.equal(h.emitted.length, 1);
+    assert.equal(h.emitted[0]?.event, "scan_dispatch_failed");
+    assert.equal(h.emitted[0]?.metadata.dispatchScheduled, false);
+    assert.equal(h.emitted[0]?.metadata.jobStatus, "failed");
+    assert.equal(h.emitted[0]?.metadata.reason, "unclaimed_job_failed");
+    assert.equal(h.capturedExceptions.length, 1);
+    assert.equal(h.capturedExceptions[0]?.tags?.dispatch_phase, "registration");
+    assert.equal(h.capturedExceptions[0]?.tags?.jobId, undefined);
+  });
+
+  it("keeps job unchanged when scheduleAfter() throws after partial registration already claimed the job", async () => {
+    const h = makeDeps({
+      scheduleAfter: () => {
+        throw new Error("partially registered then threw");
+      },
+      failUnclaimedJob: async (jobId, code, message) => {
+        h.failedJobCalls.push({ jobId, code, message });
+        return false;
+      },
+    });
+    const res = await handleCreateScanPost(
+      makeRequest({ url: "https://example.com" }),
+      h.deps,
+    );
+
+    assert.equal(res.status, 503);
+    assert.equal(h.failedJobCalls.length, 1);
+    assert.equal(h.emitted[0]?.event, "scan_dispatch_failed");
+    assert.equal(h.emitted[0]?.metadata.jobStatus, "unchanged");
+    assert.equal(h.emitted[0]?.metadata.reason, "job_already_claimed_or_terminal");
+  });
+
+  it("captures persistence errors cleanly without exposing sensitive data when failUnclaimedJob throws", async () => {
+    const h = makeDeps({
+      scheduleAfter: () => {
+        throw new Error("after() failed");
+      },
+      failUnclaimedJob: async () => {
+        throw new Error("DB connection failed postgres://u:p@db.internal/launchlens");
+      },
+    });
+    const res = await handleCreateScanPost(
+      makeRequest({ url: "https://example.com" }),
+      h.deps,
+    );
+
+    assert.equal(res.status, 503);
+    const bodyText = JSON.stringify(await res.json());
+    assert.doesNotMatch(bodyText, /postgres|db\.internal|cap_tok_secret_value|reportUrl/i);
+    assert.equal(h.emitted.length, 1);
+    assert.equal(h.emitted[0]?.event, "scan_dispatch_failed");
+    assert.equal(h.emitted[0]?.metadata.jobStatus, "unknown");
+    assert.equal(h.emitted[0]?.metadata.reason, "fail_transition_error");
+    assert.equal(h.capturedExceptions.length, 2);
+    assert.equal(h.capturedExceptions[0]?.tags?.area, "sandbox_dispatch_fail_persist");
+    assert.equal(h.capturedExceptions[0]?.tags?.jobId, undefined);
+    assert.equal(h.capturedExceptions[1]?.tags?.area, "sandbox_trigger");
+  });
 });
 
 describe("lifecycle telemetry sanitization & atomic SQL safeguards", () => {

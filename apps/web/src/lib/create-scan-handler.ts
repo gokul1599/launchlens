@@ -101,44 +101,84 @@ export async function handleCreateScanPost(
 
     if (execution.kind === "sandbox") {
       const dispatchStartedAt = Date.now();
-      deps.scheduleAfter(async () => {
+      const recordDispatchFailure = async (
+        err: unknown,
+        phase: "registration" | "execution",
+      ): Promise<void> => {
+        const durationMs = Date.now() - dispatchStartedAt;
+        console.error(
+          `[POST /api/scans] Sandbox dispatch ${phase} failed:`,
+          err,
+        );
+        let transitionedToFailed = false;
+        let persistFailed = false;
         try {
-          await deps.executeInSandbox(created.jobId);
-        } catch (bgErr) {
-          const durationMs = Date.now() - dispatchStartedAt;
-          console.error("[POST /api/scans] Sandbox execution dispatch failed:", bgErr);
-          let transitionedToFailed = false;
-          try {
-            transitionedToFailed = await deps.failUnclaimedJob(
-              created.jobId,
-              "SCAN_DISPATCH_FAILED",
-              "Failed to dispatch scan job for execution.",
-            );
-          } catch (persistErr) {
-            console.error(
-              "[POST /api/scans] Failed to transition unclaimed job after dispatch failure:",
-              persistErr,
-            );
-          }
-          void deps.emitLifecycle("scan_dispatch_failed", {
-            executionMode: execution.mode,
-            errorCode: "SCAN_DISPATCH_FAILED",
-            jobStatus: transitionedToFailed ? "failed" : "unchanged",
-            dispatchScheduled: true,
-            durationMs,
-            reason: transitionedToFailed
-              ? "unclaimed_job_failed"
-              : "job_already_claimed_or_terminal",
-          });
-          void deps.captureException(bgErr, {
+          transitionedToFailed = await deps.failUnclaimedJob(
+            created.jobId,
+            "SCAN_DISPATCH_FAILED",
+            "Failed to dispatch scan job for execution.",
+          );
+        } catch (persistErr) {
+          persistFailed = true;
+          console.error(
+            "[POST /api/scans] Failed to transition unclaimed job after dispatch failure:",
+            persistErr,
+          );
+          void deps.captureException(persistErr, {
             tags: {
-              area: "sandbox_trigger",
+              area: "sandbox_dispatch_fail_persist",
               execution_mode: execution.mode,
               error_code: "SCAN_DISPATCH_FAILED",
+              dispatch_phase: phase,
             },
           });
         }
-      });
+        const jobStatus = persistFailed
+          ? "unknown"
+          : transitionedToFailed
+            ? "failed"
+            : "unchanged";
+        const reason = persistFailed
+          ? "fail_transition_error"
+          : transitionedToFailed
+            ? "unclaimed_job_failed"
+            : "job_already_claimed_or_terminal";
+        void deps.emitLifecycle("scan_dispatch_failed", {
+          executionMode: execution.mode,
+          errorCode: "SCAN_DISPATCH_FAILED",
+          jobStatus,
+          dispatchScheduled: phase === "execution",
+          durationMs,
+          reason,
+        });
+        void deps.captureException(err, {
+          tags: {
+            area: "sandbox_trigger",
+            execution_mode: execution.mode,
+            error_code: "SCAN_DISPATCH_FAILED",
+            dispatch_phase: phase,
+          },
+        });
+      };
+
+      try {
+        deps.scheduleAfter(async () => {
+          try {
+            await deps.executeInSandbox(created.jobId);
+          } catch (bgErr) {
+            await recordDispatchFailure(bgErr, "execution");
+          }
+        });
+      } catch (regErr) {
+        await recordDispatchFailure(regErr, "registration");
+        return Response.json(
+          {
+            error: "Unable to dispatch scan job. Please try again later.",
+            code: "SCAN_DISPATCH_FAILED",
+          },
+          { status: 503 },
+        );
+      }
 
       void deps.emitLifecycle("scan_dispatch_scheduled", {
         executionMode: execution.mode,
