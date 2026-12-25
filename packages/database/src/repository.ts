@@ -747,3 +747,294 @@ export async function listRecentJobsForCleanup(limit = 50): Promise<string[]> {
     .limit(limit);
   return rows.map((r) => r.id);
 }
+
+export const WAVE_2A_ACTIVATION_BOUNDARY = "2026-12-25T10:00:00.000Z";
+export const DEFAULT_STALE_QUEUED_MINUTES = 15;
+export const DEFAULT_LEASE_GRACE_MINUTES = 5;
+export const DEFAULT_RECOVERY_BATCH_SIZE = 50;
+export const MAX_RECOVERY_BATCH_SIZE = 200;
+
+export interface RecoverStaleScanJobsOptions {
+  /** Explicit UTC ISO string or Date; rejects missing or invalid values. */
+  activationBoundary: Date | string;
+  /** Minimum age (minutes) for unclaimed queued jobs. Defaults to 15. */
+  staleQueuedMinutes?: number;
+  /** Grace window (minutes) past worker_lease_until for running jobs. Defaults to 5. */
+  leaseGraceMinutes?: number;
+  /** Bounded batch size (1..200). Defaults to 50. */
+  batchSize?: number;
+  /** When true, reports aggregate counts without modifying any rows. */
+  dryRun?: boolean;
+}
+
+export interface RecoverStaleScanJobsResult {
+  staleQueuedFailed: number;
+  staleRunningFailed: number;
+  anomalousRunningMissingLease: number;
+  totalFailed: number;
+  hasMore: boolean;
+  dryRun: boolean;
+  durationMs: number;
+}
+
+export interface StaleJobRecoveryQueryParams {
+  activationBoundaryIso: string;
+  staleQueuedMinutes: number;
+  leaseGraceMinutes: number;
+  batchSize: number;
+}
+
+export interface StaleJobRecoveryExecutor {
+  countAnomalousRunningMissingLease(activationBoundaryIso: string): Promise<number>;
+  countStaleCandidates(
+    params: StaleJobRecoveryQueryParams,
+  ): Promise<{ staleQueued: number; staleRunning: number }>;
+  failStaleCandidates(
+    params: StaleJobRecoveryQueryParams,
+  ): Promise<{ staleQueuedFailed: number; staleRunningFailed: number }>;
+}
+
+function parseActivationBoundary(input: Date | string | undefined): string {
+  if (input === undefined || input === null) {
+    throw new Error("activationBoundary is required for stale scan job recovery.");
+  }
+  if (typeof input === "string") {
+    if (input.trim().length === 0) {
+      throw new Error("activationBoundary must be a valid non-empty ISO timestamp.");
+    }
+    const parsed = new Date(input);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new Error("activationBoundary must be a valid ISO timestamp.");
+    }
+    return parsed.toISOString();
+  }
+  if (input instanceof Date) {
+    if (Number.isNaN(input.getTime())) {
+      throw new Error("activationBoundary Date is invalid.");
+    }
+    return input.toISOString();
+  }
+  throw new Error("activationBoundary must be a Date or ISO timestamp string.");
+}
+
+function validatePositiveInteger(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+  max: number,
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`${name} must be an integer between 1 and ${max}.`);
+  }
+  return value;
+}
+
+function extractRows<T>(result: unknown): T[] {
+  const raw = result as { rows?: T[] } | null | undefined;
+  return Array.isArray(raw?.rows) ? raw.rows : [];
+}
+
+function toCount(value: unknown): number {
+  const n = typeof value === "number" ? value : Number.parseInt(String(value ?? 0), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function createDefaultStaleJobRecoveryExecutor(): StaleJobRecoveryExecutor {
+  const runInTx = async <T>(
+    fn: (tx: Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0]) => Promise<T>,
+  ): Promise<T> => {
+    const db = getDb();
+    return db.transaction(fn);
+  };
+
+  return {
+    async countAnomalousRunningMissingLease(activationBoundaryIso) {
+      const db = getDb();
+      const result = await db.execute(sql`
+        SELECT COUNT(*)::int AS count
+        FROM scan_jobs
+        WHERE status = 'running'
+          AND worker_lease_until IS NULL
+          AND created_at >= ${activationBoundaryIso}::timestamptz
+          AND expires_at > now()
+      `);
+      return toCount(extractRows<{ count?: number | string }>(result)[0]?.count);
+    },
+    async countStaleCandidates(params) {
+      const db = getDb();
+      const result = await db.execute(sql`
+        SELECT
+          COUNT(*) FILTER (
+            WHERE status = 'queued'
+              AND started_at IS NULL
+              AND worker_lease_until IS NULL
+              AND created_at < now() - make_interval(mins => ${params.staleQueuedMinutes})
+          )::int AS stale_queued,
+          COUNT(*) FILTER (
+            WHERE status = 'running'
+              AND started_at IS NOT NULL
+              AND worker_lease_until IS NOT NULL
+              AND worker_lease_until < now() - make_interval(mins => ${params.leaseGraceMinutes})
+          )::int AS stale_running
+        FROM scan_jobs
+        WHERE expires_at > now()
+          AND created_at >= ${params.activationBoundaryIso}::timestamptz
+      `);
+      const row = extractRows<{ stale_queued?: number | string; stale_running?: number | string }>(result)[0];
+      return {
+        staleQueued: toCount(row?.stale_queued),
+        staleRunning: toCount(row?.stale_running),
+      };
+    },
+    async failStaleCandidates(params) {
+      return runInTx(async (tx) => {
+        const result = await tx.execute(sql`
+          WITH candidates AS (
+            SELECT id, status AS prev_status
+            FROM scan_jobs
+            WHERE expires_at > now()
+              AND created_at >= ${params.activationBoundaryIso}::timestamptz
+              AND (
+                (
+                  status = 'queued'
+                  AND started_at IS NULL
+                  AND worker_lease_until IS NULL
+                  AND created_at < now() - make_interval(mins => ${params.staleQueuedMinutes})
+                )
+                OR (
+                  status = 'running'
+                  AND started_at IS NOT NULL
+                  AND worker_lease_until IS NOT NULL
+                  AND worker_lease_until < now() - make_interval(mins => ${params.leaseGraceMinutes})
+                )
+              )
+            ORDER BY created_at ASC
+            LIMIT ${params.batchSize}
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE scan_jobs AS j
+          SET
+            status = 'failed',
+            completed_at = now(),
+            error_code = CASE
+              WHEN c.prev_status = 'queued' THEN 'STALE_QUEUED_TIMEOUT'
+              ELSE 'WORKER_LEASE_EXPIRED'
+            END,
+            error_message = CASE
+              WHEN c.prev_status = 'queued'
+                THEN 'Scan job did not start within the dispatch timeout window.'
+              ELSE 'Scan execution lease expired before completion.'
+            END,
+            progress_stage = 'failed',
+            progress_message = CASE
+              WHEN c.prev_status = 'queued'
+                THEN 'Scan job did not start within the dispatch timeout window.'
+              ELSE 'Scan execution lease expired before completion.'
+            END,
+            worker_lease_until = NULL
+          FROM candidates AS c
+          WHERE j.id = c.id
+            AND j.expires_at > now()
+            AND j.created_at >= ${params.activationBoundaryIso}::timestamptz
+            AND (
+              (
+                c.prev_status = 'queued'
+                AND j.status = 'queued'
+                AND j.started_at IS NULL
+                AND j.worker_lease_until IS NULL
+                AND j.created_at < now() - make_interval(mins => ${params.staleQueuedMinutes})
+              )
+              OR (
+                c.prev_status = 'running'
+                AND j.status = 'running'
+                AND j.started_at IS NOT NULL
+                AND j.worker_lease_until IS NOT NULL
+                AND j.worker_lease_until < now() - make_interval(mins => ${params.leaseGraceMinutes})
+              )
+            )
+          RETURNING j.error_code
+        `);
+
+        let staleQueuedFailed = 0;
+        let staleRunningFailed = 0;
+        for (const row of extractRows<{ error_code?: string }>(result)) {
+          if (row.error_code === "STALE_QUEUED_TIMEOUT") staleQueuedFailed += 1;
+          else if (row.error_code === "WORKER_LEASE_EXPIRED") staleRunningFailed += 1;
+        }
+        return { staleQueuedFailed, staleRunningFailed };
+      });
+    },
+  };
+}
+
+/**
+ * Safely identifies and transitions genuinely stale scan jobs to terminal
+ * failed states without restarting scans or touching historical rows created
+ * before activationBoundary. Returns aggregate counts only — never job IDs,
+ * URLs, tokens, or customer data.
+ */
+export async function recoverStaleScanJobs(
+  options: RecoverStaleScanJobsOptions,
+  executor?: StaleJobRecoveryExecutor,
+): Promise<RecoverStaleScanJobsResult> {
+  const startedAt = Date.now();
+  const activationBoundaryIso = parseActivationBoundary(options?.activationBoundary);
+  const staleQueuedMinutes = validatePositiveInteger(
+    options?.staleQueuedMinutes,
+    DEFAULT_STALE_QUEUED_MINUTES,
+    "staleQueuedMinutes",
+    10_080,
+  );
+  const leaseGraceMinutes = validatePositiveInteger(
+    options?.leaseGraceMinutes,
+    DEFAULT_LEASE_GRACE_MINUTES,
+    "leaseGraceMinutes",
+    1_440,
+  );
+  const batchSize = validatePositiveInteger(
+    options?.batchSize,
+    DEFAULT_RECOVERY_BATCH_SIZE,
+    "batchSize",
+    MAX_RECOVERY_BATCH_SIZE,
+  );
+  const dryRun = Boolean(options?.dryRun);
+  const activeExecutor = executor ?? createDefaultStaleJobRecoveryExecutor();
+
+  const params: StaleJobRecoveryQueryParams = {
+    activationBoundaryIso,
+    staleQueuedMinutes,
+    leaseGraceMinutes,
+    batchSize,
+  };
+
+  const anomalousRunningMissingLease = await activeExecutor.countAnomalousRunningMissingLease(
+    activationBoundaryIso,
+  );
+
+  if (dryRun) {
+    const counts = await activeExecutor.countStaleCandidates(params);
+    const totalFailed = counts.staleQueued + counts.staleRunning;
+    return {
+      staleQueuedFailed: counts.staleQueued,
+      staleRunningFailed: counts.staleRunning,
+      anomalousRunningMissingLease,
+      totalFailed,
+      hasMore: totalFailed > batchSize,
+      dryRun: true,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const updated = await activeExecutor.failStaleCandidates(params);
+  const totalFailed = updated.staleQueuedFailed + updated.staleRunningFailed;
+  return {
+    staleQueuedFailed: updated.staleQueuedFailed,
+    staleRunningFailed: updated.staleRunningFailed,
+    anomalousRunningMissingLease,
+    totalFailed,
+    hasMore: totalFailed === batchSize,
+    dryRun: false,
+    durationMs: Date.now() - startedAt,
+  };
+}

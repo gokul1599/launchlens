@@ -78,3 +78,17 @@ To activate daily cleanup using stable Vercel Cron Jobs:
 2. Check Sentry for top new error fingerprints (confirm zero credentials appear in event payloads).
 3. Check Vercel Function logs for `[sandbox-runner]` or `[POST /api/scans]` errors.
 4. For DB corruption/loss, follow [docs/NEON_RESTORE_DRILL_RUNBOOK.md](NEON_RESTORE_DRILL_RUNBOOK.md).
+
+## 8. Wave 2A: Automated Stale Scan Job Recovery
+
+`recoverStaleScanJobs()` runs inside the existing authenticated `GET /api/cron/cleanup` handler (`0 4 * * *` UTC) **before** `runRetentionCleanup()`. No additional Vercel cron slot or schema migration is used.
+
+- **Activation boundary:** `2026-12-25T10:00:00.000Z` (`WAVE_2A_ACTIVATION_BOUNDARY`). Missing or invalid boundaries are rejected. Only rows with `created_at >= activationBoundary` are eligible, protecting the three historical Dec 18–19 queued rows (`latest_queued_created_at: 2026-12-19T16:35:42.461Z`).
+- **Thresholds (evaluated using PostgreSQL `now()`):**
+  - `queued`: `started_at IS NULL`, `worker_lease_until IS NULL`, `created_at < now() - 15 minutes`, `expires_at > now()` → terminal `failed` with `error_code = STALE_QUEUED_TIMEOUT`.
+  - `running`: `started_at IS NOT NULL`, `worker_lease_until IS NOT NULL`, `worker_lease_until < now() - 5 minutes`, `expires_at > now()` → terminal `failed` with `error_code = WORKER_LEASE_EXPIRED`.
+  - Anomalous `running` rows with `worker_lease_until IS NULL` are **counted only** (`anomalousRunningMissingLease`) and never automatically modified.
+- **Safety:** Single transaction with `FOR UPDATE SKIP LOCKED`, bounded batch size (`50`, hard max `200`), atomic `UPDATE ... WHERE` predicates, aggregate-only return payload, and sanitized structured logging. Scans are **never** auto-restarted.
+- **Schedule & log limitations:** On Vercel Hobby, cron runs once daily (`04:00 UTC` / `09:30 IST`) and runtime logs expire after 30 minutes. Durable evidence is emitted via Sentry warnings whenever `totalFailed > 0`, `anomalousRunningMissingLease > 0`, or recovery fails.
+- **Incident investigation:** Check Sentry for `area:cron_stale_job_recovery`, inspect aggregate `stale_queued_failed`, `stale_running_failed`, `anomalous_running_missing_lease`, and `has_more`, then query Neon read-only counts by `status` and `error_code` (never print target URLs or tokens).
+- **Rollback procedure:** Revert the Wave 2A commit or temporarily bypass `recoverStaleScanJobs()` in `apps/web/src/app/api/cron/cleanup/route.ts` and redeploy. No database schema rollback is required.
