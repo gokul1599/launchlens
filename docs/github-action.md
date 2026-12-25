@@ -7,7 +7,7 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **No Groq, Vercel, or database credentials required on the runner**
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
-> **Release:** `v1.1.0` and the rolling major tag `v1` are published and both currently resolve to commit `25bd11a757a39e9ff71fae3ba8314c43f6d9536e`. Use `uses: gokul1599/launchlens@v1` to follow the rolling `v1` major-version tag (updated when new `v1.x` releases advance the major version), use `uses: gokul1599/launchlens@v1.1.0` for version-tag pinning (GitHub's release API currently reports `immutable: false` for `v1.1.0`), or pin to the full 40-character commit SHA (`@25bd11a757a39e9ff71fae3ba8314c43f6d9536e`) for an immutable commit reference. This Action is not yet published on the GitHub Marketplace.
+> **Release:** `v1.1.2` ([GitHub Release](https://github.com/gokul1599/launchlens/releases/tag/v1.1.2)) and the rolling major tag `v1` are published and both currently resolve to commit `41908f7b41810af723ec20da2c7eca75b029dfa6`. Use `uses: gokul1599/launchlens@v1` to follow the maintained rolling `v1` major-version tag, use `uses: gokul1599/launchlens@v1.1.2` for version-tag pinning (GitHub's release API currently reports `immutable: false` for `v1.1.2`), or pin to the full 40-character commit SHA (`@41908f7b41810af723ec20da2c7eca75b029dfa6`) for an immutable commit reference. External-consumer validation passed on [run `51755312053`](https://github.com/gokul1599/launchlens/actions/runs/51755312053) (`https://example.com/`, `94/100`, scoring version `2.2.0`, JSON/HTML/PDF reports, quality gate passed, artifact directory `external-reports`). A public GitHub Marketplace listing URL has **not** yet been independently verified.
 
 ## Minimal Workflow (`@v1`)
 
@@ -49,7 +49,7 @@ jobs:
 ```yaml
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@v1.1.0 # version-tag pinning (commit 25bd11a757a39e9ff71fae3ba8314c43f6d9536e; pin full SHA for an immutable reference)
+        uses: gokul1599/launchlens@v1.1.2 # version-tag pinning (commit 41908f7b41810af723ec20da2c7eca75b029dfa6; pin full SHA for an immutable reference)
         with:
           target-url: "https://example.com/"
           max-pages: "3"
@@ -151,7 +151,7 @@ jobs:
     steps:
       - name: Run LaunchLens PR Intelligence
         id: launchlens
-        uses: gokul1599/launchlens@v1 # rolling major-version tag (currently v1.1.0)
+        uses: gokul1599/launchlens@v1 # rolling major-version tag (currently v1.1.2)
         with:
           base-url: "https://example.com/"
           preview-url: "https://preview.example.com/"
