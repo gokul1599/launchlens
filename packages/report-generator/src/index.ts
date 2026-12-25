@@ -1,5 +1,9 @@
-import PDFDocument from "pdfkit";
+import { PDFDocument, registerStdFonts } from "pdfkit";
+import Helvetica from "pdfkit/standard-fonts/Helvetica";
+import HelveticaBold from "pdfkit/standard-fonts/HelveticaBold";
 import type { ScanReport } from "@launchlens/shared";
+
+registerStdFonts(Helvetica, HelveticaBold);
 
 function escapeHtml(value: string): string {
   return value
