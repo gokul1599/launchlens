@@ -124,11 +124,63 @@ function defaultDeps(): SandboxRunnerDeps {
   };
 }
 
-export function isSandboxExecutionEnabled(): boolean {
-  const mode = process.env.LAUNCHLENS_EXECUTION_MODE;
-  if (mode === "sandbox") return true;
-  if (mode === "worker") return false;
-  return Boolean(process.env.VERCEL_SANDBOX_SNAPSHOT_ID) || process.env.VERCEL === "1";
+export type ScanExecutionResolution =
+  | { kind: "sandbox"; mode: "sandbox" | "auto" }
+  | { kind: "worker"; mode: "worker" | "auto" }
+  | {
+      kind: "unavailable";
+      mode: "sandbox" | "auto" | "invalid";
+      reason: "sandbox_snapshot_missing" | "invalid_execution_mode";
+    };
+
+/**
+ * Resolves the scan execution contract before creating any persistent scan job.
+ *
+ * - LAUNCHLENS_EXECUTION_MODE=sandbox: requires VERCEL_SANDBOX_SNAPSHOT_ID.
+ * - LAUNCHLENS_EXECUTION_MODE=worker: preserves explicit self-hosted standalone
+ *   worker queue mode (operator is responsible for running apps/worker).
+ * - Other non-empty value: unavailable (fail closed before DB insert).
+ * - Unset/empty:
+ *   - Uses sandbox if VERCEL_SANDBOX_SNAPSHOT_ID is configured.
+ *   - Fails closed on Vercel (VERCEL=1) when snapshot ID is missing so requests
+ *     cannot strand queued jobs.
+ *   - Defaults to local standalone worker outside Vercel for development.
+ */
+export function resolveScanExecutionMode(
+  env: Record<string, string | undefined> = process.env,
+): ScanExecutionResolution {
+  const rawMode = env.LAUNCHLENS_EXECUTION_MODE?.trim();
+  const hasSnapshot = Boolean(env.VERCEL_SANDBOX_SNAPSHOT_ID?.trim());
+
+  if (rawMode === "sandbox") {
+    return hasSnapshot
+      ? { kind: "sandbox", mode: "sandbox" }
+      : { kind: "unavailable", mode: "sandbox", reason: "sandbox_snapshot_missing" };
+  }
+
+  if (rawMode === "worker") {
+    return { kind: "worker", mode: "worker" };
+  }
+
+  if (rawMode && rawMode.length > 0) {
+    return { kind: "unavailable", mode: "invalid", reason: "invalid_execution_mode" };
+  }
+
+  if (hasSnapshot) {
+    return { kind: "sandbox", mode: "auto" };
+  }
+
+  if (env.VERCEL === "1") {
+    return { kind: "unavailable", mode: "auto", reason: "sandbox_snapshot_missing" };
+  }
+
+  return { kind: "worker", mode: "auto" };
+}
+
+export function isSandboxExecutionEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return resolveScanExecutionMode(env).kind === "sandbox";
 }
 
 export async function executeScanInSandbox(
@@ -139,6 +191,15 @@ export async function executeScanInSandbox(
 
   const claimed = await deps.claimJob(jobId, MAX_SCAN_DURATION_MS + deps.sandboxOverheadMs);
   if (!claimed) {
+    void import("./observability")
+      .then(({ emitScanLifecycleEvent }) =>
+        emitScanLifecycleEvent("scan_claim_failed", {
+          executionMode: "sandbox",
+          claimSucceeded: false,
+          reason: "job_not_claimable",
+        }),
+      )
+      .catch(() => undefined);
     return { status: "skipped" };
   }
 
