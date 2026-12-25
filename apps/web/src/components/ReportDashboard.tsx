@@ -203,6 +203,25 @@ export function ReportDashboard({
               const budget = report.metadata.requestBudget;
               const hasBudgetLimits = hasRequestBudgetLimitations(budget);
 
+              const showBlocked =
+                report.outcome === "FAILED" ||
+                (report.overallScore === null && pagesScanned === 0);
+
+              if (showBlocked) {
+                return (
+                  <div
+                    role="alert"
+                    className="mt-2 inline-flex max-w-full flex-wrap items-start gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-900"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Audit could not be completed: target website was inaccessible. Website quality
+                      scores and findings are unavailable.
+                    </span>
+                  </div>
+                );
+              }
+
               const showWarning =
                 report.outcome === "COMPLETED_WITH_WARNINGS" ||
                 pagesFailed > 0 ||
@@ -212,12 +231,12 @@ export function ReportDashboard({
 
               if (!showWarning) return null;
 
-              const details: string[] = [`${pagesScanned} scanned`];
+              const details: string[] = [`${pagesScanned} accessible`];
               if (typeof pagesAttempted === "number") {
                 details.push(`${pagesAttempted} attempted`);
               }
               if (pagesFailed > 0) {
-                details.push(`${pagesFailed} failed navigation(s)`);
+                details.push(`${pagesFailed} inaccessible/failed`);
               }
               if (pagesSkipped > 0) {
                 details.push(`${pagesSkipped} skipped (page limit reached)`);

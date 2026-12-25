@@ -1,7 +1,7 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { runWebsiteScan } from "@launchlens/scanner";
+import { ScanNavigationError, runWebsiteScan } from "@launchlens/scanner";
 import { runBrokenLinksAudit, runPerformanceAudit } from "@launchlens/audit-engines";
 
 let server: Server;
@@ -208,18 +208,29 @@ describe("Scanner Integration (Fixture Sites)", () => {
     assert.equal(ruleIds.has("sec-weak-cookie-attributes"), true);
   });
 
-  it("handles malformed HTML and HTTP 500 error pages without crashing", async () => {
+  it("handles malformed HTML with HTTP 200 without crashing", async () => {
     const malformedReport = await runWebsiteScan({
       url: `${baseUrl}/malformed`,
       config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
     });
     assert.equal(malformedReport.summary.pagesScanned, 1);
+    assert.equal(malformedReport.pages[0]?.statusCode, 200);
+  });
 
-    const errorReport = await runWebsiteScan({
-      url: `${baseUrl}/server-error`,
-      config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
-    });
-    assert.equal(errorReport.pages[0]?.statusCode, 500);
+  it("rejects root HTTP 500 error pages with ScanNavigationError instead of auditing them", async () => {
+    await assert.rejects(
+      () =>
+        runWebsiteScan({
+          url: `${baseUrl}/server-error`,
+          config: { maxPages: 1, runLighthouse: false, allowPrivateNetwork: true },
+        }),
+      (err: unknown) =>
+        err instanceof ScanNavigationError &&
+        err.statusCode === 500 &&
+        /could not complete this audit/i.test(err.message) &&
+        /HTTP 500 Internal Server Error/i.test(err.message) &&
+        /scores and findings are unavailable/i.test(err.message),
+    );
   });
 
   it("cancels an active page scan promptly and preserves the cancellation reason", async () => {
