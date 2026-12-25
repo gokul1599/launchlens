@@ -527,8 +527,8 @@ describe("Neon offsite backup script", { skip: !BASH }, () => {
 
 describe("Neon offsite backup GitHub Actions workflow", () => {
   it("enforces scheduling, one-time manual authorization gate, pinned age v1.4.0, least privilege, SHA pinning, and no plaintext artifacts", () => {
-    const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8");
-    const ciYaml = fs.readFileSync(CI_WORKFLOW_PATH, "utf8");
+    const yaml = fs.readFileSync(WORKFLOW_PATH, "utf8").replace(/\r\n/g, "\n");
+    const ciYaml = fs.readFileSync(CI_WORKFLOW_PATH, "utf8").replace(/\r\n/g, "\n");
     assert.match(yaml, /cron:\s*"17 2,14 \* \* \*"/);
     assert.match(yaml, /workflow_dispatch:\s*\n\s+inputs:\s*\n\s+confirm_one_off_backup:/);
     assert.match(yaml, /required:\s*true/);
