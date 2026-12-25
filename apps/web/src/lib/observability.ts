@@ -289,3 +289,139 @@ export async function captureServerException(
     return { sent: false };
   }
 }
+
+export type ScanLifecycleEventName =
+  | "scan_execution_unavailable"
+  | "scan_dispatch_scheduled"
+  | "scan_dispatch_failed"
+  | "scan_claim_failed";
+
+export interface ScanLifecycleMetadata {
+  executionMode: "sandbox" | "worker" | "auto" | "invalid";
+  errorCode?: string;
+  jobStatus?: string;
+  durationMs?: number;
+  dispatchScheduled?: boolean;
+  claimSucceeded?: boolean;
+  reason?: string;
+}
+
+export interface SanitizedScanLifecycleEvent {
+  event: ScanLifecycleEventName;
+  environment: string;
+  executionMode: "sandbox" | "worker" | "auto" | "invalid";
+  errorCode?: string;
+  jobStatus?: string;
+  durationMs?: number;
+  dispatchScheduled?: boolean;
+  claimSucceeded?: boolean;
+  reason?: string;
+  timestamp: string;
+}
+
+const LIFECYCLE_FAILURE_EVENTS = new Set<ScanLifecycleEventName>([
+  "scan_execution_unavailable",
+  "scan_dispatch_failed",
+  "scan_claim_failed",
+]);
+
+/**
+ * Builds a strictly allowlisted scan lifecycle telemetry record.
+ * Excludes target URLs, normalized URLs, tokens, headers, job IDs, and payloads.
+ */
+export function buildScanLifecycleEvent(
+  event: ScanLifecycleEventName,
+  metadata: ScanLifecycleMetadata,
+  env: Record<string, string | undefined> = process.env,
+): SanitizedScanLifecycleEvent {
+  const safe: SanitizedScanLifecycleEvent = {
+    event,
+    environment: env.VERCEL_ENV ?? env.NODE_ENV ?? "development",
+    executionMode: metadata.executionMode,
+    timestamp: new Date().toISOString(),
+  };
+
+  if (typeof metadata.errorCode === "string" && metadata.errorCode.length > 0) {
+    safe.errorCode = scrubSensitiveString(metadata.errorCode).slice(0, 80);
+  }
+  if (typeof metadata.jobStatus === "string" && metadata.jobStatus.length > 0) {
+    safe.jobStatus = scrubSensitiveString(metadata.jobStatus).slice(0, 40);
+  }
+  if (typeof metadata.durationMs === "number" && Number.isFinite(metadata.durationMs) && metadata.durationMs >= 0) {
+    safe.durationMs = Math.round(metadata.durationMs);
+  }
+  if (typeof metadata.dispatchScheduled === "boolean") {
+    safe.dispatchScheduled = metadata.dispatchScheduled;
+  }
+  if (typeof metadata.claimSucceeded === "boolean") {
+    safe.claimSucceeded = metadata.claimSucceeded;
+  }
+  if (typeof metadata.reason === "string" && metadata.reason.length > 0) {
+    safe.reason = scrubSensitiveString(metadata.reason).slice(0, 120);
+  }
+
+  return safe;
+}
+
+/**
+ * Emits a structured scan lifecycle event using safe allowlisted metadata.
+ * Logs locally and forwards failure events to Sentry when SENTRY_DSN is set.
+ * Never throws.
+ */
+export async function emitScanLifecycleEvent(
+  event: ScanLifecycleEventName,
+  metadata: ScanLifecycleMetadata,
+  deps?: {
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    logger?: Pick<Console, "info" | "warn">;
+  },
+): Promise<{ logged: true; sent: boolean; payload: SanitizedScanLifecycleEvent }> {
+  const env = deps?.env ?? process.env;
+  const payload = buildScanLifecycleEvent(event, metadata, env);
+  const logger = deps?.logger ?? console;
+  const isFailure = LIFECYCLE_FAILURE_EVENTS.has(event);
+
+  try {
+    if (isFailure) {
+      logger.warn(JSON.stringify(payload));
+    } else {
+      logger.info(JSON.stringify(payload));
+    }
+  } catch {
+    // Logging must never break scan flow.
+  }
+
+  if (!isFailure) {
+    return { logged: true, sent: false, payload };
+  }
+
+  const tags: Record<string, string> = {
+    area: "scan_lifecycle",
+    lifecycle_event: payload.event,
+    execution_mode: payload.executionMode,
+  };
+  if (payload.errorCode) tags.error_code = payload.errorCode;
+  if (payload.jobStatus) tags.job_status = payload.jobStatus;
+  if (payload.reason) tags.reason = payload.reason;
+
+  const extra: Record<string, string | number | boolean> = {};
+  if (typeof payload.durationMs === "number") extra.duration_ms = payload.durationMs;
+  if (typeof payload.dispatchScheduled === "boolean") extra.dispatch_scheduled = payload.dispatchScheduled;
+  if (typeof payload.claimSucceeded === "boolean") extra.claim_succeeded = payload.claimSucceeded;
+
+  const sentRes = await captureServerException(
+    new Error(`Scan lifecycle event: ${payload.event}`),
+    {
+      level: "warning",
+      tags,
+      ...(Object.keys(extra).length > 0 ? { extra } : {}),
+    },
+    {
+      env,
+      fetchImpl: deps?.fetchImpl,
+    },
+  );
+
+  return { logged: true, sent: sentRes.sent, payload };
+}

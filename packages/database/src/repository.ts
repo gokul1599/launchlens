@@ -379,6 +379,76 @@ export async function failScanJob(
     );
 }
 
+/**
+ * Atomically fails a scan job ONLY if it has never been claimed
+ * (status = 'queued' AND started_at IS NULL). Prevents dispatch failures from
+ * overwriting running, completed, or cancelled jobs.
+ */
+export async function failUnclaimedQueuedJob(
+  jobId: string,
+  errorCode: string,
+  errorMessage: string,
+): Promise<boolean> {
+  const db = getDb();
+  const [updated] = await db
+    .update(scanJobs)
+    .set({
+      status: "failed",
+      completedAt: new Date(),
+      errorCode,
+      errorMessage,
+      progressStage: "failed",
+      progressMessage: errorMessage,
+      workerLeaseUntil: null,
+    })
+    .where(
+      and(
+        eq(scanJobs.id, jobId),
+        eq(scanJobs.status, "queued"),
+        isNull(scanJobs.startedAt),
+      ),
+    )
+    .returning({ id: scanJobs.id });
+  return Boolean(updated);
+}
+
+export interface StaleQueueCountExecutor {
+  countStaleQueued(olderThanMinutes: number): Promise<number>;
+}
+
+const defaultStaleQueueCountExecutor: StaleQueueCountExecutor = {
+  async countStaleQueued(olderThanMinutes: number): Promise<number> {
+    const db = getDb();
+    const result = await db.execute(sql`
+      SELECT COUNT(*)::int AS count
+      FROM scan_jobs
+      WHERE status = 'queued'
+        AND started_at IS NULL
+        AND created_at < (now() - make_interval(mins => ${olderThanMinutes}))
+        AND expires_at > now()
+    `);
+    const raw = result as unknown as {
+      rows?: Array<{ count?: number | string }>;
+    };
+    const rawCount = raw.rows?.[0]?.count ?? 0;
+    const parsed = typeof rawCount === "number" ? rawCount : Number.parseInt(String(rawCount), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  },
+};
+
+/**
+ * Returns an aggregate count only of unexpired queued jobs that have never been
+ * claimed past the given threshold (measured using the PostgreSQL clock).
+ * Never returns job IDs, URLs, tokens, or user identifiers.
+ */
+export async function getStaleQueuedJobCount(
+  olderThanMinutes = 10,
+  executor: StaleQueueCountExecutor = defaultStaleQueueCountExecutor,
+): Promise<number> {
+  const safeMinutes = Math.max(1, Math.min(10_080, Math.floor(olderThanMinutes)));
+  return executor.countStaleQueued(safeMinutes);
+}
+
 export async function cancelScanJob(jobId: string): Promise<boolean> {
   const db = getDb();
   const [updated] = await db
