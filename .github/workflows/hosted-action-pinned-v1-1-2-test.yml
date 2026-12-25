@@ -1,0 +1,84 @@
+name: Hosted Action Pinned v1.1.2 External Consumer Test
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/hosted-action-pinned-v1-1-2-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-v1-1-2-consumer:
+    runs-on: ubuntu-latest
+    steps:
+      # Intentionally NO actions/checkout step: proves external consumers need no monorepo checkout
+      - name: Run LaunchLens via exact v1.1.2 version tag
+        id: launchlens
+        uses: gokul1599/launchlens@v1.1.2
+        with:
+          target-url: "https://example.com/"
+          max-pages: "1"
+          format: "json,html,pdf"
+          output-dir: "./pinned-v1-1-2-reports"
+          fail-on-score-below: "70"
+          ai-summary: "false"
+
+      - name: Verify Action Outputs and Report Files
+        shell: bash
+        env:
+          JOB_ID: ${{ steps.launchlens.outputs.job-id }}
+          OVERALL_SCORE: ${{ steps.launchlens.outputs.overall-score }}
+          A11Y_SCORE: ${{ steps.launchlens.outputs.accessibility-score }}
+          OUTCOME: ${{ steps.launchlens.outputs.outcome }}
+          SCORING_VERSION: ${{ steps.launchlens.outputs.scoring-version }}
+          REPORT_DIR: ${{ steps.launchlens.outputs.report-dir }}
+          REPORT_URL: ${{ steps.launchlens.outputs.report-url }}
+        run: |
+          set -euo pipefail
+          test -n "${JOB_ID}"
+          test -n "${OVERALL_SCORE}"
+          test "${OUTCOME}" = "COMPLETED"
+          test -n "${SCORING_VERSION}"
+          test "${REPORT_DIR}" = "pinned-v1-1-2-reports"
+          if [[ "${REPORT_URL}" == *"token="* ]]; then
+            echo "::error::Capability token leaked into report-url output!"
+            exit 1
+          fi
+
+          for file in launchlens-report.json launchlens-report.html launchlens-report.pdf; do
+            target="${REPORT_DIR}/${file}"
+            test -f "${target}"
+            test -s "${target}"
+          done
+
+          node -e '
+            const fs = require("fs");
+            const dir = process.env.REPORT_DIR;
+            const jsonRaw = fs.readFileSync(`${dir}/launchlens-report.json`, "utf8");
+            const parsed = JSON.parse(jsonRaw);
+            if (!parsed || typeof parsed !== "object") {
+              throw new Error("Invalid JSON report structure");
+            }
+            const htmlRaw = fs.readFileSync(`${dir}/launchlens-report.html`, "utf8");
+            if (!htmlRaw.trim()) {
+              throw new Error("HTML report is empty");
+            }
+            const pdfBuf = fs.readFileSync(`${dir}/launchlens-report.pdf`);
+            const header = pdfBuf.subarray(0, 5).toString("ascii");
+            if (header !== "%PDF-") {
+              throw new Error(`Invalid PDF header: ${header}`);
+            }
+          '
+
+          echo "Pinned v1.1.2 verification passed (score=${OVERALL_SCORE}, a11y=${A11Y_SCORE}, outcome=${OUTCOME}, version=${SCORING_VERSION})."
+
+      - name: Upload Pinned v1.1.2 Consumer Reports
+        if: always() && steps.launchlens.outputs.report-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pinned-v1-1-2-consumer-reports
+          path: ${{ steps.launchlens.outputs.report-dir }}
+          retention-days: 7
