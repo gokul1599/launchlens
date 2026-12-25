@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   deriveLegacyScanOutcome,
   type FailedPage,
@@ -616,6 +616,19 @@ export interface RetentionCleanupExecutor {
   deleteExpiredRateLimits(cutoff: Date, limit: number): Promise<number>;
 }
 
+export async function deleteScanJobsByIds(
+  ids: string[],
+  db?: ReturnType<typeof getDb>,
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const activeDb = db ?? getDb();
+  const deleted = await activeDb
+    .delete(scanJobs)
+    .where(inArray(scanJobs.id, ids))
+    .returning({ id: scanJobs.id });
+  return deleted.length;
+}
+
 const defaultCleanupExecutor: RetentionCleanupExecutor = {
   async selectExpiredJobIds(cutoff, limit) {
     const db = getDb();
@@ -627,13 +640,7 @@ const defaultCleanupExecutor: RetentionCleanupExecutor = {
     return rows.map((r) => r.id);
   },
   async deleteJobsByIds(ids) {
-    if (ids.length === 0) return 0;
-    const db = getDb();
-    const deleted = await db
-      .delete(scanJobs)
-      .where(sql`${scanJobs.id} = ANY(${ids}::uuid[])`)
-      .returning({ id: scanJobs.id });
-    return deleted.length;
+    return deleteScanJobsByIds(ids);
   },
   async deleteExpiredRateLimits(cutoff, limit) {
     const db = getDb();
