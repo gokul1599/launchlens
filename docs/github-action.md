@@ -61,7 +61,9 @@ jobs:
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
-| `target-url` | Yes | — | Target website URL (`http://` or `https://`) |
+| `target-url` | No *(required in single-URL mode)* | — | Target website URL (`http://` or `https://`); optional when both `base-url` and `preview-url` are set |
+| `base-url` | No | `""` | Base/production website URL for PR Intelligence comparison mode |
+| `preview-url` | No | `""` | Pull-request preview website URL for PR Intelligence comparison mode |
 | `api-url` | No | `https://launchlens-web.vercel.app` | Hosted LaunchLens API base URL |
 | `max-pages` | No | `5` | Maximum internal pages to scan (`1`–`20`) |
 | `timeout` | No | `180000` | Maximum polling timeout in ms (`10000`–`600000`) |
@@ -72,19 +74,32 @@ jobs:
 | `fail-on-score-below` | No | `""` | Fail if overall score is below threshold (`0`–`100`) |
 | `fail-on-a11y-below` | No | `""` | Fail if accessibility score is below threshold (`0`–`100`) |
 | `fail-on-incomplete` | No | `false` | Fail if outcome is `COMPLETED_WITH_WARNINGS` |
+| `fail-on-regression` | No | `false` | PR Intelligence: fail if overall or any assessed category score regresses |
+| `max-score-drop` | No | `""` | PR Intelligence: maximum allowed overall score drop (`0`–`100`) |
+| `fail-on-new-critical` | No | `true` | PR Intelligence: fail if any new critical finding is introduced |
+| `fail-on-new-high` | No | `false` | PR Intelligence: fail if any new high-severity finding is introduced |
+| `max-new-high-findings` | No | `""` | PR Intelligence: maximum allowed new high-severity findings |
+| `fail-on-unassessed` | No | `false` | PR Intelligence: fail if preview overall or category score is unassessed |
+| `comment-on-pr` | No | `false` | PR Intelligence: post/update a single LaunchLens comment on same-repo PRs |
+| `github-token` | No | `""` | GitHub token (pass `secrets.GITHUB_TOKEN` / `github.token`) when `comment-on-pr` is `true` |
 | `ai-summary` | No | `false` | Include optional server-side Groq executive summary |
 
 ## Outputs
 
 | Output | Description |
 | --- | --- |
-| `job-id` | Hosted LaunchLens scan job ID |
+| `job-id` | Hosted LaunchLens scan job ID (preview job ID in PR mode) |
+| `base-job-id` | Hosted LaunchLens base scan job ID (PR Intelligence mode) |
+| `preview-job-id` | Hosted LaunchLens preview scan job ID (PR Intelligence mode) |
 | `overall-score` | Overall score (`0`–`100`), or empty if unassessed |
 | `accessibility-score` | Accessibility score (`0`–`100`), or empty if unassessed |
+| `score-delta` | Overall score delta (`preview - base`) in PR Intelligence mode |
 | `outcome` | `COMPLETED`, `COMPLETED_WITH_WARNINGS`, or `FAILED` |
 | `scoring-version` | Server-reported scoring version (empty if unavailable) |
 | `report-dir` | Validated workspace-relative artifact directory |
 | `report-url` | Safe URL without capability tokens (empty when omitted for security) |
+| `gate-passed` | Whether the PR quality gate passed (`true`/`false` in PR mode) |
+| `comment-status` | PR comment publish status (`created`, `updated`, `skipped_*`, `failed`) |
 
 > **Security:** Per-scan capability tokens are **never** emitted as outputs, written to disk, or included in `GITHUB_STEP_SUMMARY` or uploaded artifacts.
 
