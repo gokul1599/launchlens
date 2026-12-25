@@ -294,7 +294,9 @@ export type ScanLifecycleEventName =
   | "scan_execution_unavailable"
   | "scan_dispatch_scheduled"
   | "scan_dispatch_failed"
-  | "scan_claim_failed";
+  | "scan_claim_failed"
+  | "stale_job_recovery_completed"
+  | "stale_job_recovery_failed";
 
 export interface ScanLifecycleMetadata {
   executionMode: "sandbox" | "worker" | "auto" | "invalid";
@@ -304,6 +306,11 @@ export interface ScanLifecycleMetadata {
   dispatchScheduled?: boolean;
   claimSucceeded?: boolean;
   reason?: string;
+  staleQueuedFailed?: number;
+  staleRunningFailed?: number;
+  totalFailed?: number;
+  anomalousRunningMissingLease?: number;
+  hasMore?: boolean;
 }
 
 export interface SanitizedScanLifecycleEvent {
@@ -316,6 +323,11 @@ export interface SanitizedScanLifecycleEvent {
   dispatchScheduled?: boolean;
   claimSucceeded?: boolean;
   reason?: string;
+  staleQueuedFailed?: number;
+  staleRunningFailed?: number;
+  totalFailed?: number;
+  anomalousRunningMissingLease?: number;
+  hasMore?: boolean;
   timestamp: string;
 }
 
@@ -323,6 +335,7 @@ const LIFECYCLE_FAILURE_EVENTS = new Set<ScanLifecycleEventName>([
   "scan_execution_unavailable",
   "scan_dispatch_failed",
   "scan_claim_failed",
+  "stale_job_recovery_failed",
 ]);
 
 /**
@@ -358,6 +371,21 @@ export function buildScanLifecycleEvent(
   }
   if (typeof metadata.reason === "string" && metadata.reason.length > 0) {
     safe.reason = scrubSensitiveString(metadata.reason).slice(0, 120);
+  }
+  if (typeof metadata.staleQueuedFailed === "number" && Number.isFinite(metadata.staleQueuedFailed) && metadata.staleQueuedFailed >= 0) {
+    safe.staleQueuedFailed = Math.floor(metadata.staleQueuedFailed);
+  }
+  if (typeof metadata.staleRunningFailed === "number" && Number.isFinite(metadata.staleRunningFailed) && metadata.staleRunningFailed >= 0) {
+    safe.staleRunningFailed = Math.floor(metadata.staleRunningFailed);
+  }
+  if (typeof metadata.totalFailed === "number" && Number.isFinite(metadata.totalFailed) && metadata.totalFailed >= 0) {
+    safe.totalFailed = Math.floor(metadata.totalFailed);
+  }
+  if (typeof metadata.anomalousRunningMissingLease === "number" && Number.isFinite(metadata.anomalousRunningMissingLease) && metadata.anomalousRunningMissingLease >= 0) {
+    safe.anomalousRunningMissingLease = Math.floor(metadata.anomalousRunningMissingLease);
+  }
+  if (typeof metadata.hasMore === "boolean") {
+    safe.hasMore = metadata.hasMore;
   }
 
   return safe;
