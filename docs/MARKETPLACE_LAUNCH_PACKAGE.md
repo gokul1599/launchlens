@@ -48,7 +48,7 @@ In one lightweight `node24` Action step, LaunchLens runs six automated audit cat
 ```yaml
 - name: Run LaunchLens Hosted Audit
   id: launchlens
-  uses: gokul1599/launchlens@v1 # or @v1.1.0 for immutable pinning
+  uses: gokul1599/launchlens@v1 # rolling major-version tag; use @v1.1.0 for version-tag pinning or full commit SHA for an immutable reference
   with:
     target-url: "https://example.com/"
     max-pages: "3"
@@ -120,7 +120,7 @@ steps:
 - **Latest published release:** `v1.1.0` (`25bd11a757a39e9ff71fae3ba8314c43f6d9536e`)
 - **Rolling major tag:** `v1` (currently tracks `v1.1.0`)
 - **Previous stable release:** `v1.0.0` (`d8601baa4a62c81f23e7d153aacffc7f279838c5`)
-- *Note:* Existing immutable tags (`v1.0.0`, `v1.1.0`) must **not** be rewritten for the `action.yml` branding fix — ship it in the next reviewed release (e.g., `v1.1.1`).
+- *Note:* By release policy, existing version tags (`v1.0.0`, `v1.1.0`) must **not** be rewritten for the `action.yml` branding fix (GitHub's release API currently reports `immutable: false` for `v1.1.0`; use full 40-character commit SHA pinning when an immutable reference is required) — ship it in the next reviewed release (e.g., `v1.1.1`).
 
 ## 13. Release & Marketplace Publication Checklist
 

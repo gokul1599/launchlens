@@ -7,7 +7,7 @@ Run LaunchLens website quality audits directly from any GitHub repository using 
 - **No Groq, Vercel, or database credentials required on the runner**
 - **Runtime:** GitHub Actions `node24` (self-contained single-file bundle at `packages/github-action/dist/index.mjs`)
 
-> **Release:** `v1.1.0` and the rolling major tag `v1` are published and both currently resolve to commit `25bd11a757a39e9ff71fae3ba8314c43f6d9536e`. Use `uses: gokul1599/launchlens@v1` to follow the rolling `v1` major-version tag (updated when new `v1.x` tags are published), or use `uses: gokul1599/launchlens@v1.1.0` (or its commit SHA) when you require a reproducible, immutable version. This Action is not yet published on the GitHub Marketplace.
+> **Release:** `v1.1.0` and the rolling major tag `v1` are published and both currently resolve to commit `25bd11a757a39e9ff71fae3ba8314c43f6d9536e`. Use `uses: gokul1599/launchlens@v1` to follow the rolling `v1` major-version tag (updated when new `v1.x` releases advance the major version), use `uses: gokul1599/launchlens@v1.1.0` for version-tag pinning (GitHub's release API currently reports `immutable: false` for `v1.1.0`), or pin to the full 40-character commit SHA (`@25bd11a757a39e9ff71fae3ba8314c43f6d9536e`) for an immutable commit reference. This Action is not yet published on the GitHub Marketplace.
 
 ## Minimal Workflow (`@v1`)
 
@@ -44,12 +44,12 @@ jobs:
           retention-days: 14
 ```
 
-### Immutable Version-Pinned Example (Recommended for Reproducible CI)
+### Version-Tag Pinned Example (Use Full Commit SHA for Immutable Pinning)
 
 ```yaml
       - name: Run LaunchLens Hosted Audit
         id: launchlens
-        uses: gokul1599/launchlens@v1.1.0 # immutable v1.1.0 release (commit 25bd11a757a39e9ff71fae3ba8314c43f6d9536e)
+        uses: gokul1599/launchlens@v1.1.0 # version-tag pinning (commit 25bd11a757a39e9ff71fae3ba8314c43f6d9536e; pin full SHA for an immutable reference)
         with:
           target-url: "https://example.com/"
           max-pages: "3"
