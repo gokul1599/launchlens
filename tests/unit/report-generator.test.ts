@@ -79,9 +79,12 @@ describe("Report Generator", () => {
     assert.equal(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), true);
   });
 
-  it("generates a valid PDF buffer", async () => {
+  it("generates a valid PDF buffer with registered Helvetica and Helvetica-Bold fonts", async () => {
     const pdf = await generatePdfReport(mockReport);
     assert.equal(pdf.subarray(0, 5).toString("ascii"), "%PDF-");
     assert.ok(pdf.length > 500);
+    const pdfText = pdf.toString("latin1");
+    assert.match(pdfText, /\/BaseFont\s*\/Helvetica\b/);
+    assert.match(pdfText, /\/BaseFont\s*\/Helvetica-Bold\b/);
   });
 });
