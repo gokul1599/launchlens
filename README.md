@@ -112,7 +112,7 @@ npm run build
 ## GitHub Action
 
 ### Hosted GitHub Action (External Repositories)
-Run LaunchLens from any GitHub repository using the hosted API — no monorepo checkout, Playwright, or Chromium required. See [docs/github-action.md](docs/github-action.md) for inputs, outputs, quality gates, artifact uploads, rate limits, and security guidance.
+Run LaunchLens from any GitHub repository using the hosted API — no monorepo checkout, Playwright, or Chromium required (`target-url` is optional in PR Intelligence mode when both `base-url` and `preview-url` are set). See [docs/github-action.md](docs/github-action.md) for all inputs, outputs, quality gates, artifact uploads, rate limits, and security guidance.
 
 ```yaml
 - name: Run LaunchLens Hosted Audit

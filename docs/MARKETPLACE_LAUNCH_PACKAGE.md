@@ -2,11 +2,11 @@
 
 > **Status:** Draft preparation only. LaunchLens is **not yet published** on GitHub Marketplace. Do not claim Marketplace availability until a reviewed release with valid `action.yml` branding (`color: "blue"`, `icon: "check-circle"`) is published.
 
-## 1. Recommended Listing Name
+## 1. Action Metadata & Listing Name
 
-**LaunchLens Website Quality & PR Intelligence**
+**Current `action.yml` name:** `LaunchLens Hosted Website Quality Scan`
 
-*(Matches unique repository/brand identity; fits GitHub Marketplace length limits.)*
+*(Keep docs aligned with `action.yml`'s `name` field. If you later adopt a marketing title like `LaunchLens Website Quality & PR Intelligence`, update `action.yml` and Marketplace metadata together in the same release.)*
 
 ## 2. Short Description
 
@@ -106,8 +106,14 @@ steps:
 
 - **Icon / Color:** `icon: "check-circle"`, `color: "blue"` (fixed in `action.yml`; previously `teal`, which is not in GitHub's supported list: `white`, `black`, `yellow`, `blue`, `green`, `orange`, `red`, `purple`, `gray-dark`).
 - **Author:** `"LaunchLens Contributors"` (added to `action.yml`).
-- **Monorepo suitability:** GitHub Marketplace requires root `action.yml` and all files needed at runtime (`packages/github-action/dist/index.mjs`). The current monorepo satisfies this and already passed external consumer tests with zero `actions/checkout`.
-  - *Trade-off:* Keeping the monorepo avoids duplicating release pipelines, but Action tarballs downloaded by callers include the full repo history/tree. If download speed or repo clarity becomes a concern later, consider mirroring a release-only repository (e.g., `launchlens-action`) via CI without moving the core monorepo.
+- **Monorepo vs. dedicated Action repository assessment:**
+
+  | Approach | Pros | Cons |
+  | --- | --- | --- |
+  | **A. Publish directly from `gokul1599/launchlens` (monorepo)** | Zero extra repo or sync automation; existing `v1` / `v1.0.0` / `v1.1.0` tags and references stay intact; external consumers already passed without `actions/checkout`. | Action tarballs include the full web app, worker, database, and docs; does not follow GitHub's guideline recommending an Action repo contain only Action runtime files. |
+  | **B. Separate Action distribution repo (e.g. `launchlens-action`)** | Follows GitHub's Action repository guidance strictly; tiny downloads; cleaner public Action history & security surface. | Requires automated release mirroring from monorepo, new tag/release management, and clear migration notes for existing `gokul1599/launchlens@v1` users. |
+
+  **Recommendation:** Use **Option A** only as a minimal path for the initial `v1.1.1` Marketplace listing if keeping existing `@v1` references unchanged is the top priority; plan **Option B** (automated release-only mirror repo) for long-term Action distribution hygiene and smaller runner downloads. **Do not create a new repo without explicit owner authorization.**
 
 ## 12. Release / Version Information
 
@@ -116,12 +122,27 @@ steps:
 - **Previous stable release:** `v1.0.0` (`d8601baa4a62c81f23e7d153aacffc7f279838c5`)
 - *Note:* Existing immutable tags (`v1.0.0`, `v1.1.0`) must **not** be rewritten for the `action.yml` branding fix — ship it in the next reviewed release (e.g., `v1.1.1`).
 
-## 13. Pre-Publication Verification Checklist
+## 13. Release & Marketplace Publication Checklist
 
+### Completed
 - [x] Root `action.yml` valid and uses `node24`.
 - [x] Prebuilt single-file bundle committed at `packages/github-action/dist/index.mjs`.
 - [x] `branding.color` changed from `teal` to `blue`; `icon: "check-circle"` verified supported.
 - [x] `author` metadata added to `action.yml`.
-- [x] `README.md`, `docs/github-action.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0), and `SECURITY.md` accurate and current.
-- [ ] Release a patch version (e.g., `v1.1.1`) containing the fixed `action.yml` branding metadata.
-- [ ] Verify GitHub Marketplace publisher verification requirements and click **Publish this Action to the GitHub Marketplace** in the GitHub UI (human action).
+- [x] `README.md`, `docs/github-action.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0), and `SECURITY.md` reconciled with `action.yml`.
+- [x] Current published release `v1.1.0` (`25bd11a757a39e9ff71fae3ba8314c43f6d9536e`) and rolling major tag `v1` verified intact.
+- [x] Validation-only `.github/workflows/release.yml` preflight workflow hardened (`permissions: contents: read`, explicit `tag` + `ref` inputs, semver & unused-tag check, bundle parity check, full lint/typecheck/build/test).
+
+### Pending (Required Before Publishing)
+- [ ] Run `.github/workflows/release.yml` (`Release Preflight`) on the exact target commit SHA for proposed patch tag `v1.1.1` and confirm green summary.
+- [ ] Create annotated tag `v1.1.1` on the validated commit and publish GitHub Release `v1.1.1` (do **not** overwrite `v1.0.0` or `v1.1.0`).
+- [ ] Update rolling major tag `v1` to `v1.1.1` only after verifying `gokul1599/launchlens@v1.1.1`.
+- [ ] Confirm publisher account has **two-factor authentication (2FA)** enabled.
+- [ ] Review and accept the **GitHub Marketplace Developer Agreement** in the GitHub UI.
+- [ ] Select **Primary category:** `Code quality` and **Secondary category:** `Continuous integration` (or `Testing`).
+- [ ] Human action: click **Publish this Action to the GitHub Marketplace** on the `v1.1.1` release.
+
+### Post-Publication Verification
+- [ ] Confirm the Marketplace listing renders correct name, description, `blue` `check-circle` icon, author, and categories.
+- [ ] Run a minimal consumer workflow referencing `uses: gokul1599/launchlens@v1.1.1` and verify outputs and uploaded reports.
+- [ ] Confirm README and `docs/github-action.md` links resolve properly from the Marketplace page.

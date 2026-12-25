@@ -1,26 +1,122 @@
-name: Release
+name: Release Preflight
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Proposed semantic release tag (e.g. v1.1.1)"
         required: true
+        type: string
+      ref:
+        description: "Source Git ref or full commit SHA to validate (e.g. main or 40-char SHA)"
+        required: true
+        type: string
+        default: "main"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-preflight-${{ inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  preflight:
+    name: Validate release candidate (read-only)
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+    timeout-minutes: 20
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    steps:
+      - name: Validate proposed release tag format
+        env:
+          PROPOSED_TAG: ${{ inputs.tag }}
+          SOURCE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${PROPOSED_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Invalid semantic version tag '${PROPOSED_TAG}'. Expected format: vMAJOR.MINOR.PATCH (e.g. v1.1.1)." >&2
+            exit 1
+          fi
+          if [ -z "${SOURCE_REF}" ] || [[ "${SOURCE_REF}" =~ [[:space:]] ]]; then
+            echo "ERROR: Source ref must be non-empty and contain no whitespace." >&2
+            exit 1
+          fi
+
+      - name: Checkout source ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify proposed tag does not already exist
+        env:
+          PROPOSED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify --quiet "refs/tags/${PROPOSED_TAG}" >/dev/null; then
+            echo "ERROR: Tag '${PROPOSED_TAG}' already exists locally in the repository." >&2
+            exit 1
+          fi
+          remote_tag="$(git ls-remote --tags origin "refs/tags/${PROPOSED_TAG}" "refs/tags/${PROPOSED_TAG}^{}")"
+          if [ -n "${remote_tag}" ]; then
+            echo "ERROR: Tag '${PROPOSED_TAG}' already exists on origin." >&2
+            exit 1
+          fi
+          TESTED_SHA="$(git rev-parse HEAD)"
+          echo "TESTED_SHA=${TESTED_SHA}" >> "${GITHUB_ENV}"
+          echo "Verified tag '${PROPOSED_TAG}' is available. Source commit: ${TESTED_SHA}"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
 
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Production build
+        run: npm run build
+
+      - name: Verify committed GitHub Action bundle matches build output
+        run: |
+          set -euo pipefail
+          if [ ! -s packages/github-action/dist/index.mjs ]; then
+            echo "ERROR: Action bundle packages/github-action/dist/index.mjs is missing or empty." >&2
+            exit 1
+          fi
+          git diff --exit-code -- packages/github-action/dist/index.mjs || {
+            echo "ERROR: Committed packages/github-action/dist/index.mjs is out of date with source." >&2
+            exit 1
+          }
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Write preflight summary
+        env:
+          PROPOSED_TAG: ${{ inputs.tag }}
+          SOURCE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release Preflight — PASS"
+            echo ""
+            echo "- **Proposed tag:** \`${PROPOSED_TAG}\` (verified unused)"
+            echo "- **Requested ref:** \`${SOURCE_REF}\`"
+            echo "- **Exact tested commit SHA:** \`${TESTED_SHA}\`"
+            echo "- **Action bundle parity:** Verified (\`packages/github-action/dist/index.mjs\`)"
+            echo "- **Checks passed:** \`npm ci\`, \`lint\`, \`typecheck\`, \`build\`, \`test\`"
+            echo ""
+            echo "> Validation-only workflow. No tag, GitHub Release, rolling \`v1\` update, or Marketplace publication was performed."
+          } >> "${GITHUB_STEP_SUMMARY}"
