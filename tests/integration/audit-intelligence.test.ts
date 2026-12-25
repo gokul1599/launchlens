@@ -97,7 +97,11 @@ before(async () => {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!DOCTYPE html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
 <body><main><h1>Loading...</h1></main>
-<script>setTimeout(() => { document.title = "Hydrated Title"; }, 80);</script></body></html>`);
+<script>
+window.__triggerDelayedTitle = () => {
+  setTimeout(() => { document.title = "Hydrated Title"; }, 60);
+};
+</script></body></html>`);
       return;
     }
 
@@ -254,9 +258,13 @@ describe("Audit Intelligence 2.0 — Browser Integration (Frames & Mobile)", () 
     try {
       // 1. Delayed title mutation is detected and waits for consecutive stability
       await page.goto(`${hostBaseUrl}/delayed-title`, { waitUntil: "domcontentloaded" });
+      assert.equal(await page.title(), "");
+      await page.evaluate(() => {
+        (window as unknown as { __triggerDelayedTitle: () => void }).__triggerDelayedTitle();
+      });
       const delayed = await observeDomStability(page, undefined, {
         intervalMs: 120,
-        maxDurationMs: 800,
+        maxDurationMs: 1200,
         requiredConsecutiveStable: 2,
       });
       assert.equal(delayed.mutated, true);
