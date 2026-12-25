@@ -13,9 +13,11 @@ import {
   ScanConfigSchema,
   SsrfValidationError,
   aggregateFindings,
+  buildBlockedAuditHeadline,
   buildScanHeadline,
   calculateCategoryScores,
   calculateOverallScore,
+  classifyHttpResponse,
   countFindingsBySeverity,
   deriveScanOutcome,
   getAbortReason,
@@ -1143,21 +1145,26 @@ export async function runWebsiteScan(options: RunScanOptions): Promise<ScanRepor
             statusCode = response.status();
             const syncHeaders = response.headers();
             const contentType = syncHeaders["content-type"];
-            if (statusCode === 429) {
-              throw new ScanNavigationError(
-                "rate_limited",
-                `Target website returned HTTP 429 Too Many Requests at ${stripUrlQueryAndHash(normalizedTargetUrl)}.`,
-                statusCode,
-              );
-            }
-            if (!isHtmlContentType(contentType)) {
-              if (statusCode === 401 || statusCode === 403) {
-                throw new ScanNavigationError(
-                  "target_restricted",
-                  `Target website restricted access (HTTP ${statusCode}) at ${stripUrlQueryAndHash(normalizedTargetUrl)}.`,
-                  statusCode,
-                );
+            const httpClass = classifyHttpResponse(statusCode);
+
+            if (!httpClass.auditEligible) {
+              // Allow HTML 401/403 responses to fall through solely to
+              // classifyRestrictedResponse() so CAPTCHA/bot-challenge pages are
+              // still distinguished from generic 401/403 before any page entry
+              // or audit runs.
+              const allowChallengeCheck =
+                (statusCode === 401 || statusCode === 403) && isHtmlContentType(contentType);
+              if (!allowChallengeCheck) {
+                const failureClass = httpClass.failureClassification ?? "http_error";
+                const cleanUrl = stripUrlQueryAndHash(normalizedTargetUrl);
+                const detailMessage = isPrimaryPage
+                  ? buildBlockedAuditHeadline(statusCode, httpClass.explanation ?? undefined)
+                  : `${httpClass.explanation ?? `Target returned ${httpClass.statusLabel ?? `HTTP ${statusCode}`}.`} (${cleanUrl})`;
+                throw new ScanNavigationError(failureClass, detailMessage, statusCode);
               }
+            }
+
+            if (!isHtmlContentType(contentType)) {
               throw new ScanNavigationError(
                 "unsupported_content",
                 `Skipped non-HTML content (${contentType ?? "unknown"}) at ${stripUrlQueryAndHash(normalizedTargetUrl)}.`,

@@ -19,6 +19,22 @@ export function generateJsonReport(report: ScanReport): string {
 }
 
 export function generateHtmlReport(report: ScanReport): string {
+  const isBlockedOrUnavailable =
+    report.outcome === "FAILED" ||
+    (report.overallScore === null && report.summary.pagesScanned === 0);
+  const failedPagesSection =
+    report.failedPages && report.failedPages.length > 0
+      ? `<section class="failed-pages">
+          <h2>Inaccessible / Failed Pages (${report.failedPages.length})</h2>
+          <ul>${report.failedPages
+            .map(
+              (fp) =>
+                `<li><strong>${escapeHtml(fp.statusCode !== null ? `HTTP ${fp.statusCode}` : fp.classification)}</strong> — <code>${escapeHtml(fp.url)}</code>: ${escapeHtml(fp.reason)}</li>`,
+            )
+            .join("")}</ul>
+        </section>`
+      : "";
+
   const categoryCards = report.categoryScores
     .map(
       (cat) => `
@@ -35,9 +51,11 @@ export function generateHtmlReport(report: ScanReport): string {
     .join("");
 
   const findingItems =
-    report.findings.length === 0
-      ? `<p class="empty">No actionable issues were detected across assessed checks.</p>`
-      : report.findings
+    isBlockedOrUnavailable
+      ? `<p class="empty">Website quality findings are unavailable because the target could not be accessed for auditing.</p>`
+      : report.findings.length === 0
+        ? `<p class="empty">No actionable issues were detected across assessed checks.</p>`
+        : report.findings
           .map(
             (f) => `
       <article class="finding">
@@ -118,6 +136,8 @@ export function generateHtmlReport(report: ScanReport): string {
       }</p>
     </header>
     <p><strong>Summary:</strong> ${escapeHtml(report.summary.headline)}</p>
+    ${isBlockedOrUnavailable ? `<div class="finding" style="border-color:#fecaca;background:#fef2f2;color:#7f1d1d;"><strong>Audit Could Not Complete:</strong> The target website could not be audited. Scores and findings from error documents are intentionally excluded.</div>` : ""}
+    ${failedPagesSection}
     <div class="grid">${categoryCards}</div>
     <h2>Findings (${report.findings.length})</h2>
     ${findingItems}
@@ -151,8 +171,26 @@ export async function generatePdfReport(report: ScanReport): Promise<Buffer> {
     doc.fillColor("#0f172a").fontSize(12).font("Helvetica-Bold").text("Executive Summary");
     doc.fontSize(10).font("Helvetica").text(report.summary.headline);
 
+    const isBlockedOrUnavailable =
+      report.outcome === "FAILED" ||
+      (report.overallScore === null && report.summary.pagesScanned === 0);
+
+    if (report.failedPages && report.failedPages.length > 0) {
+      doc.moveDown(0.6);
+      doc
+        .fontSize(11)
+        .font("Helvetica-Bold")
+        .fillColor("#991b1b")
+        .text(`Inaccessible / Failed Pages (${report.failedPages.length})`);
+      doc.fillColor("#0f172a").fontSize(9).font("Helvetica");
+      for (const fp of report.failedPages.slice(0, 20)) {
+        const statusText = fp.statusCode !== null ? `HTTP ${fp.statusCode}` : fp.classification;
+        doc.text(`• [${statusText}] ${fp.url} — ${fp.reason}`);
+      }
+    }
+
     doc.moveDown(0.8);
-    doc.fontSize(12).font("Helvetica-Bold").text("Category Scores");
+    doc.fillColor("#0f172a").fontSize(12).font("Helvetica-Bold").text("Category Scores");
     for (const cat of report.categoryScores) {
       const scoreLabel =
         cat.assessed && cat.score !== null ? `${cat.score}/100` : `Unassessed (${cat.reason ?? ""})`;
@@ -166,7 +204,12 @@ export async function generatePdfReport(report: ScanReport): Promise<Buffer> {
 
     doc.moveDown(0.8);
     doc.fontSize(12).font("Helvetica-Bold").text(`Actionable Findings (${report.findings.length})`);
-    if (report.findings.length === 0) {
+    if (isBlockedOrUnavailable) {
+      doc
+        .fontSize(10)
+        .font("Helvetica")
+        .text("Website quality findings are unavailable because the target could not be accessed for auditing.");
+    } else if (report.findings.length === 0) {
       doc.fontSize(10).font("Helvetica").text("No actionable issues detected.");
     } else {
       for (const f of report.findings.slice(0, 40)) {

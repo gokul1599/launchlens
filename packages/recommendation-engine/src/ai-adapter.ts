@@ -190,9 +190,33 @@ function toPriority(sev: Severity): "critical" | "high" | "medium" | "low" {
 }
 
 export function buildDeterministicExecutiveSummary(report: ScanReport): ExecutiveSummaryOutput {
+  const host = extractSafeHostname(report.normalizedUrl);
+  const isBlockedOrUnavailable =
+    report.outcome === "FAILED" ||
+    (report.overallScore === null && report.summary.pagesScanned === 0);
+
+  if (isBlockedOrUnavailable) {
+    const failedSummary = report.failedPages?.[0]?.reason;
+    return {
+      summary:
+        report.summary.headline ||
+        `LaunchLens could not complete this audit for ${host}. Website quality scores and findings are unavailable.`,
+      overallAssessment:
+        failedSummary ??
+        "The target website could not be accessed for auditing, so no quality score or actionable website findings were generated.",
+      topPriorities: [],
+      improvementRoadmap: [
+        "Verify the target URL returns HTTP 2xx to automated requests without errors or access restrictions.",
+        "Re-run LaunchLens once the website is accessible to obtain accurate scores and findings.",
+      ],
+      caveats: [
+        "Audit did not complete; do not interpret missing findings as a clean website.",
+      ],
+    };
+  }
+
   const digests = buildRuleDigests(report);
   const scoreLabel = report.overallScore !== null ? `${report.overallScore}/100` : "Unassessed";
-  const host = extractSafeHostname(report.normalizedUrl);
 
   const assessed = report.categoryScores.filter((c) => c.assessed && c.score !== null);
   const weakest = [...assessed].sort((a, b) => (a.score ?? 100) - (b.score ?? 100))[0];
@@ -220,6 +244,11 @@ export function buildDeterministicExecutiveSummary(report: ScanReport): Executiv
   roadmap.push("Re-run LaunchLens after deployment to verify fixes and track regressions.");
 
   const caveats: string[] = [];
+  if ((report.summary.pagesFailed ?? 0) > 0) {
+    caveats.push(
+      `Partial coverage: ${report.summary.pagesScanned} accessible page(s) audited and ${report.summary.pagesFailed} inaccessible page(s) excluded from scoring.`,
+    );
+  }
   if (report.unassessedChecks.length > 0) {
     caveats.push("Some checks were incomplete or require manual review; inspect the unassessed checks list.");
   }
@@ -397,6 +426,18 @@ export async function generateExecutiveSummaryWithOptionalAi(
   config: AiAdapterConfig = getAiConfigFromEnv(),
 ): Promise<ExecutiveSummaryResult> {
   const fallback = buildDeterministicExecutiveSummary(report);
+
+  if (
+    report.outcome === "FAILED" ||
+    (report.overallScore === null && report.summary.pagesScanned === 0)
+  ) {
+    return {
+      summary: fallback,
+      aiUsed: false,
+      source: "deterministic_fallback",
+      reason: "scan_blocked_or_unavailable",
+    };
+  }
 
   if (!config.enabled || config.provider !== "groq" || !config.apiKey) {
     return {
