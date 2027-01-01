@@ -20,6 +20,6 @@
     "pdfkit": "^0.21.0"
   },
   "devDependencies": {
-    "@types/pdfkit": "^0.13.8"
+    "@types/pdfkit": "^0.17.7"
   }
 }
